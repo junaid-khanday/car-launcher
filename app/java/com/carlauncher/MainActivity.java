@@ -771,7 +771,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override public boolean isInCardVideoOpen() { return videoOpen; }
 
-    // ---- One-tap in-card Map player (same sleek rounded card, auto-hide chips, fullscreen toggle) ----
+    // ---- One-tap in-card Google Maps Go (ultra-lightweight PWA, scaled >= 540px, fullscreen toggle) ----
     private String buildMapUrl(String destOrQuery) {
         boolean hasGps = trip.hasCoords();
         double lat = hasGps ? trip.latitude() : Prefs.flt(this, Prefs.WX_LAT, 0f);
@@ -781,9 +781,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
         if (destOrQuery != null && destOrQuery.startsWith("search:")) {
             String q = destOrQuery.substring("search:".length()).trim();
-            String url = "https://maps.google.com/maps?q=" + android.net.Uri.encode(q) + "&output=embed";
-            if (hasLoc) url += "&ll=" + ll + "&z=13";
-            return url;
+            if (hasLoc) {
+                return "https://www.google.com/maps/search/" + android.net.Uri.encode(q)
+                        + "/@" + ll + ",14z?force=pwa";
+            }
+            return "https://www.google.com/maps/search/?api=1&query="
+                    + android.net.Uri.encode(q) + "&force=pwa";
         }
         if (destOrQuery != null && !destOrQuery.trim().isEmpty()) {
             String dest = destOrQuery.trim();
@@ -793,15 +796,21 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 else dest = dest.substring(4);
             }
             if (hasLoc) {
-                return "https://maps.google.com/maps?saddr=" + android.net.Uri.encode(ll)
-                        + "&daddr=" + android.net.Uri.encode(dest) + "&output=embed";
+                return "https://www.google.com/maps/dir/?api=1&origin=" + android.net.Uri.encode(ll)
+                        + "&destination=" + android.net.Uri.encode(dest) + "&force=pwa";
             }
-            return "https://maps.google.com/maps?q=" + android.net.Uri.encode(dest) + "&output=embed";
+            return "https://www.google.com/maps/dir/?api=1&destination="
+                    + android.net.Uri.encode(dest) + "&force=pwa";
         }
         if (hasLoc) {
-            return "https://maps.google.com/maps?ll=" + ll + "&q=" + ll + "&z=14&output=embed";
+            return "https://www.google.com/maps/@" + ll + ",15z?force=pwa";
         }
-        return "https://maps.google.com/maps?z=11&output=embed";
+        return "https://www.google.com/maps?force=pwa";
+    }
+
+    private void loadMapEmbed(String url) {
+        if (mapWeb == null) return;
+        mapWeb.loadUrl(url);
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -812,7 +821,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         String url = buildMapUrl(destOrQuery);
         if (mapOpen && mapWeb != null) {
-            mapWeb.loadUrl(url);
+            loadMapEmbed(url);
             showMapControlsTemporarily();
             syncMapOverlay();
             return;
@@ -821,7 +830,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
         final float rad = dp(14);
         mapHost = new FrameLayout(this);
-        mapHost.setBackgroundColor(0xFF171313);
+        mapHost.setBackgroundColor(0xFFE5E3DF);
         mapHost.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View v, Outline outline) {
                 outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), mapFullscreen ? 0f : rad);
@@ -830,7 +839,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapHost.setClipToOutline(true);
 
         mapWeb = new WebView(this);
-        mapWeb.setBackgroundColor(0xFF171313);
+        mapWeb.setBackgroundColor(0xFFE5E3DF);
         WebSettings ws = mapWeb.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -852,6 +861,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 return true; // keep navigation inside the card instead of jumping out to external Maps
             }
             @Override public void onPageFinished(WebView v, String u) {
+                applyMapCardCss();
+                uiHandler.postDelayed(() -> applyMapCardCss(), 1000);
+                uiHandler.postDelayed(() -> applyMapCardCss(), 2500);
+            }
+            @Override public void doUpdateVisitedHistory(WebView v, String u, boolean isReload) {
                 applyMapCardCss();
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
@@ -903,7 +917,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         hlp.topMargin = Math.round(b.top);
         root.addView(mapHost, hlp);
         applyScaledWebLayout(mapWeb, hlp.width, hlp.height, false);
-        mapWeb.loadUrl(url);
+        loadMapEmbed(url);
         mapOpen = true;
         mapFullscreen = false;
         showMapControlsTemporarily();
@@ -918,9 +932,17 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 "(function(){var id='cl-map-css';var s=document.getElementById(id);"
                 + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
                 + "var css='*{-webkit-tap-highlight-color:transparent!important;outline:none!important}"
-                + "html,body{margin:0!important;padding:0!important;overflow:hidden!important}"
-                + ".place-card,.navigate-link,.view-on-maps{max-width:65vw!important}';"
-                + "if(s.textContent!==css)s.textContent=css;})();", null);
+                + "html,body{margin:0!important;padding:0!important;overflow:hidden!important}';"
+                + "if(s.textContent!==css)s.textContent=css;"
+                + "var btns=document.querySelectorAll('a,button,[role=\"button\"]');"
+                + "for(var i=0;i<btns.length;i++){"
+                + "var tx=(btns[i].innerText||'').trim().toLowerCase();"
+                + "if(tx==='stay on web'||tx==='continue on web'||tx==='keep using web'){"
+                + "try{btns[i].click();}catch(e){}"
+                + "}else if(tx==='open app'||tx==='use the app'||tx==='get the app'||tx==='open in app'){"
+                + "btns[i].style.setProperty('display','none','important');"
+                + "}"
+                + "}})();", null);
     }
 
     private void showMapControlsTemporarily() {

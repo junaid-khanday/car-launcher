@@ -58,6 +58,7 @@ Write-Host "Installing $apk ..."
 & $adb install -r $apk
 & $adb shell pm grant com.carlauncher android.permission.ACCESS_FINE_LOCATION
 & $adb shell cmd notification allow_listener com.carlauncher/com.carlauncher.MediaListenerService
+& $adb shell appops set com.carlauncher SYSTEM_ALERT_WINDOW allow | Out-Null
 
 if (-not $NoHome) {
     & $adb shell cmd package set-home-activity com.carlauncher/.MainActivity

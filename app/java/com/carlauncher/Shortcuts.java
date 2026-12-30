@@ -25,6 +25,9 @@ final class Shortcuts {
             Apps.Resolved r = Apps.fromComponent(c, id.substring(0, id.indexOf('/')), id.substring(id.indexOf('/') + 1));
             if (r != null) return r.intent;
         }
+        // Prefer Google Maps Go (ultra-lightweight) if installed
+        Intent go = c.getPackageManager().getLaunchIntentForPackage("com.google.android.apps.mapslite");
+        if (go != null) return go.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }

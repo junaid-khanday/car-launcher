@@ -1,0 +1,156 @@
+package com.carlauncher;
+
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
+import android.media.MediaPlayer;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+
+import java.io.File;
+import java.util.Locale;
+
+/**
+ * Optional start-up greeting: Off, soft built-in chime, Display voice (TTS with custom text),
+ * or a user-chosen/recorded local audio file. Everything stays strictly on the device.
+ */
+final class Welcome {
+    static final int OFF = 0, TTS = 1, CUSTOM = 2, CHIME = 3;
+    static final String OFF_TEXT = "Off";
+    static final String TTS_TEXT = "Display voice";
+    static final String CUSTOM_TEXT = "My sound / recording";
+    static final String CHIME_TEXT = "Welcome chime";
+    static final String DEFAULT_MSG = "Welcome. Drive safely.";
+
+    private static boolean heard;
+    private static TextToSpeech tts;
+    private static MediaPlayer player;
+    private static final Handler main = new Handler(Looper.getMainLooper());
+
+    private Welcome() {}
+
+    static File file(Context c) { return new File(c.getFilesDir(), "welcome_audio"); }
+    static int choice(Context c) { return Prefs.integer(c, Prefs.VOICE, OFF); }
+    static int waitSeconds(Context c) { return Prefs.integer(c, Prefs.VOICE_WAIT, 4); }
+    static boolean everyStart(Context c) { return Prefs.bool(c, Prefs.VOICE_EVERY, true); }
+    static String message(Context c) {
+        String m = Prefs.str(c, Prefs.VOICE_MSG, DEFAULT_MSG);
+        return (m == null || m.trim().isEmpty()) ? DEFAULT_MSG : m.trim();
+    }
+
+    static String label(int mode) {
+        switch (mode) {
+            case TTS: return TTS_TEXT;
+            case CUSTOM: return CUSTOM_TEXT;
+            case CHIME: return CHIME_TEXT;
+            default: return OFF_TEXT;
+        }
+    }
+
+    static void maybe(final Context c) {
+        if (heard || choice(c) == OFF) return;
+        long now = System.currentTimeMillis();
+        long last = Prefs.lng(c, "last_seen", 0);
+        Prefs.setLng(c, "last_seen", now);
+        if (last > 0 && now - last < 5 * 60 * 1000 && !everyStart(c)) return;
+        heard = true;
+        int delay = Math.max(0, Math.min(20, waitSeconds(c))) * 1000;
+        main.postDelayed(() -> play(c, choice(c)), delay);
+    }
+
+    /** Plays the currently selected welcome sound immediately for testing. */
+    static void preview(Context c) {
+        int mode = choice(c);
+        play(c, mode == OFF ? CHIME : mode);
+    }
+
+    private static void play(final Context c, int mode) {
+        if (mode == CHIME) {
+            playChime();
+        } else if (mode == CUSTOM) {
+            File f = file(c);
+            if (!f.exists()) { playChime(); return; }
+            try {
+                if (player != null) { player.release(); player = null; }
+                player = new MediaPlayer();
+                player.setDataSource(f.getAbsolutePath());
+                player.setOnCompletionListener(mp -> { mp.release(); player = null; });
+                player.prepare();
+                player.start();
+            } catch (Exception ignored) {
+                playChime();
+            }
+        } else if (mode == TTS) {
+            final String text = message(c);
+            try {
+                if (tts == null) {
+                    tts = new TextToSpeech(c.getApplicationContext(), status -> {
+                        if (status == TextToSpeech.SUCCESS) {
+                            tts.setLanguage(Locale.getDefault());
+                            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "welcome");
+                        }
+                    });
+                } else {
+                    tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "welcome");
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Synthesizes a gentle, warm two-note automotive start-up chime (no bundled copyrighted audio). */
+    private static void playChime() {
+        new Thread(() -> {
+            try {
+                int sr = 44100;
+                int durMs = 950;
+                int n = sr * durMs / 1000;
+                short[] pcm = new short[n];
+                for (int i = 0; i < n; i++) {
+                    double t = i / (double) sr;
+                    double s = 0;
+                    // Soft warm E4 -> B4 chime with gentle exponential decay
+                    if (t >= 0.0) {
+                        double env1 = Math.min(1.0, t / 0.025) * Math.exp(-t * 4.2);
+                        s += env1 * (0.65 * Math.sin(2 * Math.PI * 329.63 * t)
+                                + 0.18 * Math.sin(2 * Math.PI * 659.25 * t));
+                    }
+                    if (t >= 0.16) {
+                        double t2 = t - 0.16;
+                        double env2 = Math.min(1.0, t2 / 0.025) * Math.exp(-t2 * 3.8);
+                        s += env2 * (0.65 * Math.sin(2 * Math.PI * 493.88 * t2)
+                                + 0.18 * Math.sin(2 * Math.PI * 987.77 * t2));
+                    }
+                    pcm[i] = (short) Math.max(-32767, Math.min(32767, s * 14000));
+                }
+                AudioTrack track = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sr)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build())
+                        .setBufferSizeInBytes(pcm.length * 2)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build();
+                track.write(pcm, 0, pcm.length);
+                track.play();
+                Thread.sleep(durMs + 150);
+                track.release();
+            } catch (Throwable ignored) {
+            }
+        }, "welcome-chime").start();
+    }
+
+    static void shutdown() {
+        try { if (tts != null) tts.shutdown(); } catch (Exception ignored) {}
+        tts = null;
+        try { if (player != null) player.release(); } catch (Exception ignored) {}
+        player = null;
+    }
+}

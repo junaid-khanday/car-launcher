@@ -1,0 +1,1096 @@
+package com.carlauncher;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Outline;
+import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.WindowManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/** The home screen activity. Glue between UI, media, GPS, vehicle bridge, and optional in-card video WebView. */
+public final class MainActivity extends android.app.Activity implements HomeView.Actions {
+    private static final int REQ_LOCATION = 10;
+    private static final int REQ_PICK_TILE = 42;
+    private static final int REQ_PICK_BUTTON = 43;
+    private static final int REQ_PICK_VIDEO = 44;
+
+    private FrameLayout root;
+    private HomeView view;
+    private FrameLayout videoHost;
+    private WebView videoWeb;
+    private android.widget.VideoView localVideo;
+    private View videoCustomView;
+    private WebChromeClient.CustomViewCallback videoCustomCb;
+    private View videoCloseBtn;
+    private View videoCtrlPill;
+    private TextView videoFullBtn;
+    private boolean videoOpen;
+    private boolean videoIsLocal;
+    private boolean videoFullscreen;
+    private boolean videoControlsVisible;
+    private final Runnable hideVideoControls = new Runnable() {
+        @Override public void run() { setVideoControlsVisible(false); }
+    };
+    private FrameLayout mapHost;
+    private WebView mapWeb;
+    private View mapCloseBtn;
+    private TextView mapFullBtn;
+    private boolean mapOpen;
+    private boolean mapFullscreen;
+    private final Runnable hideMapControls = new Runnable() {
+        @Override public void run() { setMapControlsVisible(false); }
+    };
+    private MediaHub media;
+    private TripTracker trip;
+    private AudioManager audio;
+    private int pendingSlot = -1;
+    private boolean pendingButton;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable videoBoundsSync = new Runnable() {
+        @Override public void run() {
+            if (videoOpen) syncVideoOverlay();
+            if (mapOpen) syncMapOverlay();
+            if (videoOpen || mapOpen) uiHandler.postDelayed(this, 2500);
+        }
+    };
+
+    private float dp(float v) { return v * getResources().getDisplayMetrics().density; }
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        installCrashLogger();
+        audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        trip = TripTracker.shared(this);
+        media = new MediaHub(this, new MediaHub.Callback() {
+            @Override public void onChanged() {
+                if (view != null) view.invalidate();
+            }
+        });
+        root = new FrameLayout(this);
+        view = new HomeView(this, this, media, trip);
+        root.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+
+        if (Prefs.bool(this, Prefs.MUTE, false)) audio.setStreamMute(AudioManager.STREAM_MUSIC, true);
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+        }
+        ObdClient.start(this);
+        DriveService.sync(this);
+        Welcome.maybe(this);
+        if (!Prefs.bool(this, Prefs.SETUP_SEEN, false)) {
+            Prefs.setBool(this, Prefs.SETUP_SEEN, true);
+            startActivity(new Intent(this, SetupActivity.class));
+        }
+    }
+
+    private void installCrashLogger() {
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            try {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(sw));
+                String text = sw.toString();
+                Prefs.setStr(this, Prefs.CRASH, text.length() > 3000 ? text.substring(0, 3000) : text);
+                Prefs.setLng(this, Prefs.CRASH_AT, System.currentTimeMillis());
+            } catch (Throwable ignored) {
+            }
+            if (previous != null) previous.uncaughtException(thread, error);
+        });
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        FloatingBackService.notifyActivity(true);
+        view.onResume();
+        applyWindowMode();
+        FloatingBackService.sync(this);
+        if (videoOpen) {
+            if (videoWeb != null) videoWeb.onResume();
+            syncVideoOverlay();
+        }
+        if (mapOpen) {
+            if (mapWeb != null) mapWeb.onResume();
+            syncMapOverlay();
+        }
+        if (videoOpen || mapOpen) {
+            uiHandler.removeCallbacks(videoBoundsSync);
+            uiHandler.post(videoBoundsSync);
+        }
+    }
+
+    @Override protected void onPause() {
+        FloatingBackService.notifyActivity(false);
+        uiHandler.removeCallbacks(videoBoundsSync);
+        if (videoWeb != null) videoWeb.onPause();
+        if (mapWeb != null) mapWeb.onPause();
+        if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
+        view.onPause();
+        super.onPause();
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (view != null) view.onLowMemory();
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || (level >= TRIM_MEMORY_BACKGROUND && !videoOpen)) {
+            if (videoWeb != null && !videoOpen) closeInCardVideo();
+        }
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || (level >= TRIM_MEMORY_BACKGROUND && !mapOpen)) {
+            if (mapWeb != null && !mapOpen) closeInCardMap();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        uiHandler.removeCallbacks(videoBoundsSync);
+        closeInCardVideo();
+        closeInCardMap();
+        view.onDestroy();
+        media.close();
+        super.onDestroy();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        view.closeDrawer();
+        view.onResume();
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
+        if (req == REQ_LOCATION) view.onResume();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent ev) {
+        if (VehicleBridge.handleKey(ev.getKeyCode(), media, audio)) return true;
+        return super.dispatchKeyEvent(ev);
+    }
+
+    @Override public void onBackPressed() {
+        goBack();
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_PICK_VIDEO) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                openLocalVideoInCard(data.getData());
+            }
+            return;
+        }
+        if (res == RESULT_OK && data != null && pendingSlot >= 0) {
+            String id = data.getStringExtra("id");
+            if (req == REQ_PICK_TILE) {
+                Prefs.tileOverride(this, pendingSlot, id == null ? "" : id);
+                view.refreshTiles();
+            } else if (req == REQ_PICK_BUTTON) {
+                Prefs.setStr(this, Prefs.BUTTON + pendingSlot, id == null ? "" : id);
+                view.invalidate();
+            }
+            Toast.makeText(this, "Updated", Toast.LENGTH_SHORT).show();
+        }
+        pendingSlot = -1;
+        pendingButton = false;
+    }
+
+    private void applyWindowMode() {
+        if (Prefs.bool(this, Prefs.IMMERSIVE, true)) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(0);
+        }
+    }
+
+    // ---- One-tap in-card YouTube player (no popup dialog) ----
+    @Override public void openInCardVideo() {
+        if (!Prefs.internetAvailable(this)) {
+            Toast.makeText(this, "Offline build — internet disabled", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (videoOpen) {
+            closeInCardVideo();
+            return;
+        }
+        if (trip.speedKmh() > 2f) {
+            Toast.makeText(this, "Video card available while parked", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String q = media.title();
+        String url = (q != null && !q.trim().isEmpty())
+                ? "https://m.youtube.com/results?search_query=" + android.net.Uri.encode(q)
+                : "https://m.youtube.com";
+        openWebInCard(url);
+    }
+
+    private String defaultWebUrlForActiveApp() {
+        String pkg = media.packageName();
+        String p = pkg == null ? "" : pkg.toLowerCase(java.util.Locale.US);
+        String q = media.title();
+        String enc = (q != null && !q.trim().isEmpty()) ? android.net.Uri.encode(q) : null;
+        if (p.contains("youtube.music") || p.contains("youtubemusic")) {
+            return enc != null ? "https://music.youtube.com/search?q=" + enc : "https://music.youtube.com";
+        }
+        if (p.contains("twitch")) return "https://m.twitch.tv";
+        if (p.contains("vimeo")) return enc != null ? "https://vimeo.com/search?q=" + enc : "https://vimeo.com";
+        if (p.contains("spotify")) return "https://open.spotify.com";
+        if (p.contains("soundcloud")) return "https://m.soundcloud.com";
+        if (p.contains("dailymotion")) return "https://www.dailymotion.com";
+        return enc != null ? "https://m.youtube.com/results?search_query=" + enc : "https://m.youtube.com";
+    }
+
+    private void promptWebUrl() {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setHint("https://...");
+        et.setText("https://");
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Open web video / audio URL")
+                .setView(et)
+                .setPositiveButton("Open", (d, w) -> {
+                    String u = et.getText().toString().trim();
+                    if (!u.isEmpty()) {
+                        if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
+                        openWebInCard(u);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private FrameLayout buildVideoHost() {
+        FrameLayout host = new FrameLayout(this);
+        host.setBackgroundColor(0xFF0A0808);
+        final float rad = dp(14);
+        host.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, Outline outline) {
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), videoFullscreen ? 0f : rad);
+            }
+        });
+        host.setClipToOutline(true);
+        return host;
+    }
+
+    private void attachVideoOverlayControls(FrameLayout host) {
+        TextView closeBtn = floatChip("×", v -> closeInCardVideo());
+        videoCloseBtn = closeBtn;
+        closeBtn.setElevation(dp(12));
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                (int) dp(30), (int) dp(30), Gravity.TOP | Gravity.END);
+        clp.topMargin = (int) dp(5);
+        clp.rightMargin = (int) dp(5);
+        host.addView(closeBtn, clp);
+
+        videoFullBtn = floatChip("↗", v -> { showVideoControlsTemporarily(); toggleVideoFullscreen(); });
+        videoFullBtn.setElevation(dp(12));
+        videoFullBtn.setOnLongClickListener(v -> {
+            Intent active = media.openApp();
+            closeInCardVideo();
+            if (active != null) launchWithoutRecord(active);
+            return true;
+        });
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                (int) dp(30), (int) dp(30), Gravity.TOP | Gravity.START);
+        flp.topMargin = (int) dp(5);
+        flp.leftMargin = (int) dp(5);
+        host.addView(videoFullBtn, flp);
+
+        videoCtrlPill = null;
+        setVideoControlsVisible(false);
+    }
+
+    private void openLocalVideoInCard(android.net.Uri uri) {
+        if (media.isPlaying()) media.playPause();
+        closeInCardVideo();
+
+        videoIsLocal = true;
+        videoHost = buildVideoHost();
+        localVideo = new android.widget.VideoView(this);
+        localVideo.setVideoURI(uri);
+        localVideo.setOnPreparedListener(mp -> {
+            mp.setLooping(true);
+            localVideo.start();
+        });
+        localVideo.setOnErrorListener((mp, what, extra) -> {
+            Toast.makeText(this, "Cannot play this video file", Toast.LENGTH_SHORT).show();
+            closeInCardVideo();
+            return true;
+        });
+        localVideo.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) showVideoControlsTemporarily();
+            return true;
+        });
+
+        videoHost.addView(localVideo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        attachVideoOverlayControls(videoHost);
+
+        RectF b = view.mediaCardBounds();
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                Math.max(100, Math.round(b.width())), Math.max(100, Math.round(b.height())));
+        hlp.leftMargin = Math.round(b.left);
+        hlp.topMargin = Math.round(b.top);
+        root.addView(videoHost, hlp);
+        videoOpen = true;
+        videoFullscreen = false;
+        showVideoControlsTemporarily();
+        uiHandler.postDelayed(videoBoundsSync, 300);
+        view.invalidate();
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void openWebInCard(String url) {
+        if (media.isPlaying()) media.playPause();
+        closeInCardVideo();
+
+        videoIsLocal = false;
+        videoHost = buildVideoHost();
+
+        videoWeb = new WebView(this);
+        videoWeb.setBackgroundColor(0xFF0A0808);
+        WebSettings ws = videoWeb.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setUseWideViewPort(true);
+        ws.setLoadWithOverviewMode(true);
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(false);
+        videoWeb.setWebChromeClient(new WebChromeClient() {
+            @Override public android.graphics.Bitmap getDefaultVideoPoster() {
+                android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+                b.eraseColor(0xFF0A0808);
+                return b;
+            }
+            @Override public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (videoCustomView != null) { callback.onCustomViewHidden(); return; }
+                videoCustomView = view;
+                videoCustomCb = callback;
+                videoFullscreen = true;
+                if (videoFullBtn != null) videoFullBtn.setText("↙");
+                videoHost.invalidateOutline();
+                root.addView(videoCustomView, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                syncVideoOverlay();
+            }
+            @Override public void onHideCustomView() {
+                exitCustomVideoView();
+            }
+        });
+        videoWeb.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                return false;
+            }
+            @Override public void onPageFinished(WebView v, String u) {
+                applyVideoCardCss();
+            }
+            @Override public void doUpdateVisitedHistory(WebView v, String u, boolean isReload) {
+                applyVideoCardCss();
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
+                if (req.isForMainFrame()) {
+                    String html = "<html><body style='margin:0;background:#171313;color:#F2ECE4;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:12px;box-sizing:border-box'>"
+                            + "<div><div style='color:#D4BE82;font-weight:bold;font-size:14px;margin-bottom:6px'>No internet / DNS</div>"
+                            + "<div style='font-size:11px;color:#A69C91'>Check Wi-Fi connection or tap &times; to close</div></div></body></html>";
+                    v.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+                }
+            }
+        });
+
+        videoWeb.setHorizontalScrollBarEnabled(false);
+        videoWeb.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        videoWeb.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) showVideoControlsTemporarily();
+            return false;
+        });
+
+        videoHost.addView(videoWeb, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        attachVideoOverlayControls(videoHost);
+
+        RectF b = view.mediaCardBounds();
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                Math.max(100, Math.round(b.width())), Math.max(100, Math.round(b.height())));
+        hlp.leftMargin = Math.round(b.left);
+        hlp.topMargin = Math.round(b.top);
+        root.addView(videoHost, hlp);
+        applyWebCardScale(hlp.width, hlp.height, false);
+        videoWeb.loadUrl(url);
+        videoOpen = true;
+        videoFullscreen = false;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        showVideoControlsTemporarily();
+        uiHandler.postDelayed(videoBoundsSync, 1500);
+        view.invalidate();
+    }
+
+    private void showVideoControlsTemporarily() {
+        setVideoControlsVisible(true);
+        uiHandler.removeCallbacks(hideVideoControls);
+        uiHandler.postDelayed(hideVideoControls, 3500);
+    }
+
+    private void setVideoControlsVisible(boolean show) {
+        videoControlsVisible = show;
+        int vis = show ? View.VISIBLE : View.GONE;
+        if (videoCloseBtn != null) {
+            videoCloseBtn.setVisibility(vis);
+            if (show) videoCloseBtn.bringToFront();
+        }
+        if (videoFullBtn != null) {
+            videoFullBtn.setVisibility(vis);
+            if (show) videoFullBtn.bringToFront();
+        }
+        if (videoCtrlPill != null) {
+            videoCtrlPill.setVisibility(vis);
+            if (show) videoCtrlPill.bringToFront();
+        }
+    }
+
+    private void videoPrev() {
+        if (videoIsLocal && localVideo != null) {
+            localVideo.seekTo(Math.max(0, localVideo.getCurrentPosition() - 10000));
+            return;
+        }
+        if (videoWeb == null) return;
+        videoWeb.evaluateJavascript(
+                "(function(){var v=document.querySelector('video');"
+                + "if(v&&v.currentTime>4){v.currentTime=0;return;}"
+                + "var b=document.querySelector('button[aria-label*=\"Previous\"],button[aria-label*=\"previous\"]');"
+                + "if(b){b.click();return;}"
+                + "history.back();})();", null);
+    }
+
+    private void videoPlayPause() {
+        if (videoIsLocal && localVideo != null) {
+            if (localVideo.isPlaying()) localVideo.pause();
+            else localVideo.start();
+            return;
+        }
+        if (videoWeb == null) return;
+        videoWeb.evaluateJavascript(
+                "(function(){var v=document.querySelector('video');"
+                + "if(!v){var a=document.querySelector('a[href*=\"/watch?v=\"],a[href*=\"video\"]');if(a)a.click();return;}"
+                + "if(v.paused){try{v.play();}catch(e){}}else{v.pause();}})();", null);
+    }
+
+    private void videoNext() {
+        if (videoIsLocal && localVideo != null) {
+            localVideo.seekTo(localVideo.getCurrentPosition() + 10000);
+            return;
+        }
+        if (videoWeb == null) return;
+        videoWeb.evaluateJavascript(
+                "(function(){var b=document.querySelector('button[aria-label*=\"Next\"],button[aria-label*=\"next\"],.ytp-next-button');"
+                + "if(b){b.click();return;}"
+                + "var links=document.querySelectorAll('a[href*=\"/watch?v=\"]');"
+                + "var cur=location.search;"
+                + "for(var i=0;i<links.length;i++){var h=links[i].getAttribute('href')||'';if(h.indexOf('/watch?v=')>=0&&(!cur||h.indexOf(cur.split('&')[0])<0)){links[i].click();return;}}})();", null);
+    }
+
+    private android.widget.LinearLayout.LayoutParams miniCtrlLp() {
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                (int) dp(34), ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.leftMargin = (int) dp(2);
+        lp.rightMargin = (int) dp(2);
+        return lp;
+    }
+
+    private TextView miniCtrlBtn(String label, View.OnClickListener click) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(13);
+        tv.setTextColor(0xFFD4BE82);
+        tv.setGravity(Gravity.CENTER);
+        tv.setOnClickListener(click);
+        return tv;
+    }
+
+    private TextView floatChip(String label, View.OnClickListener click) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(15);
+        tv.setTextColor(0xFFD4BE82);
+        tv.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xCC171313);
+        bg.setStroke(Math.max(1, (int) dp(1)), 0x55D4BE82);
+        bg.setCornerRadius(dp(15));
+        tv.setBackground(bg);
+        tv.setOnClickListener(click);
+        return tv;
+    }
+
+    private void notifyWebResize() {
+        if (videoIsLocal || videoWeb == null || !videoOpen) return;
+        videoWeb.evaluateJavascript(
+                "(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
+    }
+
+    private void applyVideoCardCss() {
+        if (videoIsLocal || videoWeb == null) return;
+        final boolean fillCard = !videoFullscreen;
+        String js = "(function(){"
+                + "var id='cl-yt-css';var s=document.getElementById(id);"
+                + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
+                + "var isWatch=location.pathname.indexOf('/watch')>=0||location.search.indexOf('v=')>=0;"
+                + "var css='*{-webkit-tap-highlight-color:transparent!important;outline:none!important}'"
+                + "+'ytm-pivot-bar-renderer,ytm-guide-renderer,#guide,.ytmDrawerLayoutContainerDrawerLayout,[class*=\"DrawerLayout\"],a[aria-label*=\"Open App\"],button[aria-label*=\"Open App\"],.open-app-button{display:none!important}'"
+                + "+'html,body{margin:0!important;padding:0!important;background:#000!important;overflow-x:hidden!important}';"
+                + "if(" + fillCard + " && isWatch){"
+                // Video fills the full card at z-index 2147483640; YouTube's OWN controls sit clickable ABOVE it at 2147483646.
+                + "css+='video{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483640!important;margin:0!important;padding:0!important;}'"
+                + "+'#player-control-overlay,.player-control-overlay,.player-controls-content{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;z-index:2147483646!important;pointer-events:auto!important;}'"
+                + "+'ytm-mobile-topbar-renderer,.mobile-topbar-header,.watch-below-the-player,.ytm-single-column-watch-next-results-renderer{visibility:hidden!important;pointer-events:none!important;}';"
+                + "}"
+                + "if(s.textContent!==css)s.textContent=css;"
+                + "var btns=document.querySelectorAll('a,button');for(var i=0;i<btns.length;i++){var tx=(btns[i].innerText||'').trim();if(tx==='Open App'||tx==='OPEN APP'){btns[i].style.display='none';}}"
+                + "if(" + fillCard + " && isWatch){window.scrollTo(0,0);if(window.__clLastUrl!==location.href){window.__clLastUrl=location.href;return 'new-watch';}}"
+                + "return 'ok';"
+                + "})();";
+        videoWeb.evaluateJavascript(js, res -> {
+            if (res != null && res.contains("new-watch")) {
+                uiHandler.postDelayed(this::resumeWebVideoIfPaused, 450);
+                uiHandler.postDelayed(this::resumeWebVideoIfPaused, 1200);
+            }
+        });
+    }
+
+    private void resumeWebVideoIfPaused() {
+        if (videoIsLocal || videoWeb == null || !videoOpen) return;
+        // Prefer YouTube's own player API so its internal state stays PLAYING.
+        videoWeb.evaluateJavascript(
+                "(function(){"
+                + "var mp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');"
+                + "if(mp&&typeof mp.playVideo==='function'){if(typeof mp.getPlayerState!=='function'||mp.getPlayerState()!==1){try{mp.playVideo();}catch(e){}}return;}"
+                + "var v=document.querySelector('video');if(v&&v.paused){try{var pb=document.querySelector('button[aria-label*=\"Play\"],.ytm-play-pause-button,.player-control-play-pause-icon');if(pb)pb.click();else v.play();}catch(e){}}"
+                + "})();", null);
+    }
+
+    private void scheduleResumeBurst() {
+        resumeWebVideoIfPaused();
+        uiHandler.postDelayed(this::resumeWebVideoIfPaused, 250);
+        uiHandler.postDelayed(this::resumeWebVideoIfPaused, 800);
+        uiHandler.postDelayed(this::resumeWebVideoIfPaused, 1500);
+    }
+
+    private void toggleVideoFullscreen() {
+        if (!videoOpen || videoHost == null) return;
+        if (videoCustomView != null) {
+            exitCustomVideoView();
+            return;
+        }
+        videoFullscreen = !videoFullscreen;
+        if (videoFullBtn != null) videoFullBtn.setText(videoFullscreen ? "↙" : "↗");
+        if (videoFullscreen) videoHost.bringToFront();
+        videoHost.invalidateOutline();
+        syncVideoOverlay();
+        videoHost.requestLayout();
+        if (videoCloseBtn != null) videoCloseBtn.bringToFront();
+        if (videoFullBtn != null) videoFullBtn.bringToFront();
+        applyVideoCardCss();
+        uiHandler.postDelayed(this::notifyWebResize, 120);
+        uiHandler.postDelayed(this::notifyWebResize, 400);
+        if (!videoFullscreen) {
+            scheduleResumeBurst();
+        }
+    }
+
+    private void exitCustomVideoView() {
+        if (videoCustomView != null) {
+            try { root.removeView(videoCustomView); } catch (Throwable ignored) {}
+            videoCustomView = null;
+        }
+        if (videoCustomCb != null) {
+            try { videoCustomCb.onCustomViewHidden(); } catch (Throwable ignored) {}
+            videoCustomCb = null;
+        }
+        videoFullscreen = false;
+        if (videoFullBtn != null) videoFullBtn.setText("↗");
+        if (videoHost != null) {
+            videoHost.invalidateOutline();
+            videoHost.requestLayout();
+        }
+        syncVideoOverlay();
+        applyVideoCardCss();
+        uiHandler.postDelayed(this::notifyWebResize, 120);
+        scheduleResumeBurst();
+    }
+
+    private android.widget.LinearLayout.LayoutParams chipLp() {
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                (int) dp(28), (int) dp(22));
+        lp.leftMargin = (int) dp(4);
+        return lp;
+    }
+
+    private TextView chipBtn(String label, View.OnClickListener click) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(14);
+        tv.setTextColor(0xFFD4BE82);
+        tv.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF241E1E);
+        bg.setCornerRadius(dp(6));
+        tv.setBackground(bg);
+        tv.setOnClickListener(click);
+        return tv;
+    }
+
+    private void applyScaledWebLayout(WebView web, int cardW, int cardH, boolean fullscreen) {
+        if (web == null) return;
+        web.setPivotX(0f);
+        web.setPivotY(0f);
+        FrameLayout.LayoutParams wlp = (FrameLayout.LayoutParams) web.getLayoutParams();
+        wlp.gravity = Gravity.TOP | Gravity.START;
+        if (fullscreen) {
+            if (wlp.width != ViewGroup.LayoutParams.MATCH_PARENT || wlp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                wlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                wlp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                web.setLayoutParams(wlp);
+            }
+            if (web.getScaleX() != 1f || web.getScaleY() != 1f) {
+                web.setScaleX(1f);
+                web.setScaleY(1f);
+            }
+        } else {
+            // Render WebView at >= 540px wide and scale down so pages stay in normal landscape layout
+            // (never triggers tiny-viewport pause guards and gives crisp, spacious controls).
+            float factor = Math.max(1f, 540f / Math.max(1f, cardW));
+            int webW = Math.round(cardW * factor);
+            int webH = Math.round(cardH * factor);
+            if (wlp.width != webW || wlp.height != webH) {
+                wlp.width = webW;
+                wlp.height = webH;
+                web.setLayoutParams(wlp);
+            }
+            float sx = cardW / (float) webW;
+            float sy = cardH / (float) webH;
+            web.setScaleX(sx);
+            web.setScaleY(sy);
+        }
+    }
+
+    private void applyWebCardScale(int cardW, int cardH, boolean fullscreen) {
+        if (videoIsLocal) return;
+        applyScaledWebLayout(videoWeb, cardW, cardH, fullscreen);
+    }
+
+    private void syncVideoOverlay() {
+        if (!videoOpen || videoHost == null) return;
+        if (view.isOverlayOpen() || trip.speedKmh() > 2f) {
+            videoHost.setVisibility(View.GONE);
+            if (trip.speedKmh() > 2f && videoWeb != null) videoWeb.onPause();
+            if (trip.speedKmh() > 2f && localVideo != null && localVideo.isPlaying()) localVideo.pause();
+            return;
+        }
+        if (videoFullscreen) {
+            videoHost.setVisibility(View.VISIBLE);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) videoHost.getLayoutParams();
+            int w = root.getWidth(), h = root.getHeight();
+            if (w > 20 && h > 20 && (lp.leftMargin != 0 || lp.topMargin != 0 || lp.width != w || lp.height != h)) {
+                lp.leftMargin = 0;
+                lp.topMargin = 0;
+                lp.width = w;
+                lp.height = h;
+                videoHost.setLayoutParams(lp);
+            }
+            applyWebCardScale(w, h, true);
+            return;
+        }
+        RectF r = view.mediaCardBounds();
+        if (r.width() < 20 || r.height() < 20) return;
+        if (videoHost.getVisibility() != View.VISIBLE) {
+            videoHost.setVisibility(View.VISIBLE);
+            if (videoWeb != null) videoWeb.onResume();
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) videoHost.getLayoutParams();
+        int l = Math.round(r.left), t = Math.round(r.top), w = Math.round(r.width()), h = Math.round(r.height());
+        if (lp.leftMargin != l || lp.topMargin != t || lp.width != w || lp.height != h) {
+            lp.leftMargin = l;
+            lp.topMargin = t;
+            lp.width = w;
+            lp.height = h;
+            videoHost.setLayoutParams(lp);
+        }
+        applyWebCardScale(w, h, false);
+    }
+
+    private void closeInCardVideo() {
+        videoOpen = false;
+        exitCustomVideoView();
+        videoIsLocal = false;
+        videoFullscreen = false;
+        videoCloseBtn = null;
+        videoCtrlPill = null;
+        videoFullBtn = null;
+        uiHandler.removeCallbacks(hideVideoControls);
+        if (!mapOpen) uiHandler.removeCallbacks(videoBoundsSync);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (localVideo != null) {
+            try { localVideo.stopPlayback(); } catch (Throwable ignored) {}
+            localVideo = null;
+        }
+        if (videoWeb != null) {
+            try {
+                videoWeb.loadUrl("about:blank");
+                videoWeb.stopLoading();
+                videoWeb.clearCache(false);
+                videoWeb.onPause();
+                videoWeb.destroy();
+            } catch (Throwable ignored) {}
+            videoWeb = null;
+        }
+        if (videoHost != null) {
+            try { root.removeView(videoHost); } catch (Throwable ignored) {}
+            videoHost = null;
+        }
+        if (view != null) view.invalidate();
+    }
+
+    @Override public boolean isInCardVideoOpen() { return videoOpen; }
+
+    // ---- One-tap in-card Map player (same sleek rounded card, auto-hide chips, fullscreen toggle) ----
+    private String buildMapUrl(String destOrQuery) {
+        boolean hasGps = trip.hasCoords();
+        double lat = hasGps ? trip.latitude() : Prefs.flt(this, Prefs.WX_LAT, 0f);
+        double lon = hasGps ? trip.longitude() : Prefs.flt(this, Prefs.WX_LON, 0f);
+        boolean hasLoc = hasGps || (Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001);
+        String ll = hasLoc ? String.format(java.util.Locale.US, "%.6f,%.6f", lat, lon) : "";
+
+        if (destOrQuery != null && destOrQuery.startsWith("search:")) {
+            String q = destOrQuery.substring("search:".length()).trim();
+            String url = "https://maps.google.com/maps?q=" + android.net.Uri.encode(q) + "&output=embed";
+            if (hasLoc) url += "&ll=" + ll + "&z=13";
+            return url;
+        }
+        if (destOrQuery != null && !destOrQuery.trim().isEmpty()) {
+            String dest = destOrQuery.trim();
+            if (dest.startsWith("geo:")) {
+                int qi = dest.indexOf("q=");
+                if (qi >= 0) dest = android.net.Uri.decode(dest.substring(qi + 2));
+                else dest = dest.substring(4);
+            }
+            if (hasLoc) {
+                return "https://maps.google.com/maps?saddr=" + android.net.Uri.encode(ll)
+                        + "&daddr=" + android.net.Uri.encode(dest) + "&output=embed";
+            }
+            return "https://maps.google.com/maps?q=" + android.net.Uri.encode(dest) + "&output=embed";
+        }
+        if (hasLoc) {
+            return "https://maps.google.com/maps?ll=" + ll + "&q=" + ll + "&z=14&output=embed";
+        }
+        return "https://maps.google.com/maps?z=11&output=embed";
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override public void openInCardMap(String destOrQuery) {
+        if (!Prefs.internetAvailable(this)) {
+            Toast.makeText(this, "Offline build — internet disabled", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String url = buildMapUrl(destOrQuery);
+        if (mapOpen && mapWeb != null) {
+            mapWeb.loadUrl(url);
+            showMapControlsTemporarily();
+            syncMapOverlay();
+            return;
+        }
+        closeInCardMap();
+
+        final float rad = dp(14);
+        mapHost = new FrameLayout(this);
+        mapHost.setBackgroundColor(0xFF171313);
+        mapHost.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, Outline outline) {
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), mapFullscreen ? 0f : rad);
+            }
+        });
+        mapHost.setClipToOutline(true);
+
+        mapWeb = new WebView(this);
+        mapWeb.setBackgroundColor(0xFF171313);
+        WebSettings ws = mapWeb.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setGeolocationEnabled(true);
+        ws.setUseWideViewPort(true);
+        ws.setLoadWithOverviewMode(true);
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(false);
+        mapWeb.setWebChromeClient(new WebChromeClient() {
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback cb) {
+                boolean trusted = origin != null && (origin.contains("google.") || origin.contains("openstreetmap."));
+                cb.invoke(origin, trusted, false);
+            }
+        });
+        mapWeb.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                String u = req.getUrl() != null ? req.getUrl().toString() : "";
+                if (u.startsWith("http://") || u.startsWith("https://")) return false;
+                return true; // keep navigation inside the card instead of jumping out to external Maps
+            }
+            @Override public void onPageFinished(WebView v, String u) {
+                applyMapCardCss();
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
+                if (req.isForMainFrame()) {
+                    String html = "<html><body style='margin:0;background:#171313;color:#F2ECE4;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:12px;box-sizing:border-box'>"
+                            + "<div><div style='color:#D4BE82;font-weight:bold;font-size:14px;margin-bottom:6px'>Map unavailable</div>"
+                            + "<div style='font-size:11px;color:#A69C91'>Check Wi-Fi connection or tap &times; to close</div></div></body></html>";
+                    v.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+                }
+            }
+        });
+        mapWeb.setHorizontalScrollBarEnabled(false);
+        mapWeb.setVerticalScrollBarEnabled(false);
+        mapWeb.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) showMapControlsTemporarily();
+            return false;
+        });
+
+        mapHost.addView(mapWeb, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView closeBtn = floatChip("×", v -> closeInCardMap());
+        mapCloseBtn = closeBtn;
+        closeBtn.setElevation(dp(12));
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                (int) dp(30), (int) dp(30), Gravity.TOP | Gravity.END);
+        clp.topMargin = (int) dp(5);
+        clp.rightMargin = (int) dp(5);
+        mapHost.addView(closeBtn, clp);
+
+        mapFullBtn = floatChip("↗", v -> { showMapControlsTemporarily(); toggleMapFullscreen(); });
+        mapFullBtn.setElevation(dp(12));
+        mapFullBtn.setOnLongClickListener(v -> {
+            Intent m = Shortcuts.maps(this);
+            closeInCardMap();
+            if (m != null) launchWithoutRecord(m);
+            return true;
+        });
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                (int) dp(30), (int) dp(30), Gravity.TOP | Gravity.START);
+        flp.topMargin = (int) dp(5);
+        flp.leftMargin = (int) dp(5);
+        mapHost.addView(mapFullBtn, flp);
+
+        RectF b = view.mapCardBounds();
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                Math.max(100, Math.round(b.width())), Math.max(100, Math.round(b.height())));
+        hlp.leftMargin = Math.round(b.left);
+        hlp.topMargin = Math.round(b.top);
+        root.addView(mapHost, hlp);
+        applyScaledWebLayout(mapWeb, hlp.width, hlp.height, false);
+        mapWeb.loadUrl(url);
+        mapOpen = true;
+        mapFullscreen = false;
+        showMapControlsTemporarily();
+        uiHandler.removeCallbacks(videoBoundsSync);
+        uiHandler.postDelayed(videoBoundsSync, 1500);
+        view.invalidate();
+    }
+
+    private void applyMapCardCss() {
+        if (mapWeb == null) return;
+        mapWeb.evaluateJavascript(
+                "(function(){var id='cl-map-css';var s=document.getElementById(id);"
+                + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
+                + "var css='*{-webkit-tap-highlight-color:transparent!important;outline:none!important}"
+                + "html,body{margin:0!important;padding:0!important;overflow:hidden!important}"
+                + ".place-card,.navigate-link,.view-on-maps{max-width:65vw!important}';"
+                + "if(s.textContent!==css)s.textContent=css;})();", null);
+    }
+
+    private void showMapControlsTemporarily() {
+        setMapControlsVisible(true);
+        uiHandler.removeCallbacks(hideMapControls);
+        uiHandler.postDelayed(hideMapControls, 3500);
+    }
+
+    private void setMapControlsVisible(boolean show) {
+        int vis = show ? View.VISIBLE : View.GONE;
+        if (mapCloseBtn != null) {
+            mapCloseBtn.setVisibility(vis);
+            if (show) mapCloseBtn.bringToFront();
+        }
+        if (mapFullBtn != null) {
+            mapFullBtn.setVisibility(vis);
+            if (show) mapFullBtn.bringToFront();
+        }
+    }
+
+    private void toggleMapFullscreen() {
+        if (!mapOpen || mapHost == null) return;
+        mapFullscreen = !mapFullscreen;
+        if (mapFullBtn != null) mapFullBtn.setText(mapFullscreen ? "↙" : "↗");
+        if (mapFullscreen) mapHost.bringToFront();
+        mapHost.invalidateOutline();
+        syncMapOverlay();
+        mapHost.requestLayout();
+        if (mapCloseBtn != null) mapCloseBtn.bringToFront();
+        if (mapFullBtn != null) mapFullBtn.bringToFront();
+        uiHandler.postDelayed(() -> {
+            if (mapWeb != null && mapOpen) {
+                mapWeb.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
+            }
+        }, 150);
+    }
+
+    private void syncMapOverlay() {
+        if (!mapOpen || mapHost == null) return;
+        if (view.isOverlayOpen()) {
+            mapHost.setVisibility(View.GONE);
+            return;
+        }
+        if (mapFullscreen) {
+            mapHost.setVisibility(View.VISIBLE);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mapHost.getLayoutParams();
+            int w = root.getWidth(), h = root.getHeight();
+            if (w > 20 && h > 20 && (lp.leftMargin != 0 || lp.topMargin != 0 || lp.width != w || lp.height != h)) {
+                lp.leftMargin = 0;
+                lp.topMargin = 0;
+                lp.width = w;
+                lp.height = h;
+                mapHost.setLayoutParams(lp);
+            }
+            applyScaledWebLayout(mapWeb, w, h, true);
+            return;
+        }
+        RectF r = view.mapCardBounds();
+        if (r.width() < 20 || r.height() < 20) return;
+        if (mapHost.getVisibility() != View.VISIBLE) {
+            mapHost.setVisibility(View.VISIBLE);
+            if (mapWeb != null) mapWeb.onResume();
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mapHost.getLayoutParams();
+        int l = Math.round(r.left), t = Math.round(r.top), w = Math.round(r.width()), h = Math.round(r.height());
+        if (lp.leftMargin != l || lp.topMargin != t || lp.width != w || lp.height != h) {
+            lp.leftMargin = l;
+            lp.topMargin = t;
+            lp.width = w;
+            lp.height = h;
+            mapHost.setLayoutParams(lp);
+        }
+        applyScaledWebLayout(mapWeb, w, h, false);
+    }
+
+    private void closeInCardMap() {
+        mapOpen = false;
+        mapFullscreen = false;
+        mapCloseBtn = null;
+        mapFullBtn = null;
+        uiHandler.removeCallbacks(hideMapControls);
+        if (!videoOpen) uiHandler.removeCallbacks(videoBoundsSync);
+        if (mapWeb != null) {
+            try {
+                mapWeb.loadUrl("about:blank");
+                mapWeb.stopLoading();
+                mapWeb.clearCache(false);
+                mapWeb.onPause();
+                mapWeb.destroy();
+            } catch (Throwable ignored) {}
+            mapWeb = null;
+        }
+        if (mapHost != null) {
+            try { root.removeView(mapHost); } catch (Throwable ignored) {}
+            mapHost = null;
+        }
+        if (view != null) view.invalidate();
+    }
+
+    @Override public boolean isInCardMapOpen() { return mapOpen; }
+
+    @Override public void onOverlayVisibilityChanged() {
+        syncVideoOverlay();
+        syncMapOverlay();
+    }
+
+    // ---- HomeView.Actions ----
+    @Override public void launch(Intent intent) { launchWithoutRecord(intent); }
+
+    private void launchWithoutRecord(Intent intent) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "App not available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override public void goBack() {
+        if (mapFullscreen && mapOpen) { toggleMapFullscreen(); return; }
+        if (videoOpen) {
+            if (videoCustomView != null) { exitCustomVideoView(); return; }
+            if (videoFullscreen) { toggleVideoFullscreen(); return; }
+            if (videoWeb != null && videoWeb.canGoBack()) { videoWeb.goBack(); return; }
+            closeInCardVideo();
+            return;
+        }
+        if (mapOpen) {
+            if (mapWeb != null && mapWeb.canGoBack()) { mapWeb.goBack(); return; }
+            closeInCardMap();
+            return;
+        }
+        if (view.closeDrawer()) return;
+        stockHome();
+    }
+
+    @Override public void pickTile(int slot) {
+        pendingSlot = slot; pendingButton = false;
+        startActivityForResult(new Intent(this, AppPickerActivity.class)
+                .putExtra("slot", slot).putExtra("button", false), REQ_PICK_TILE);
+    }
+
+    @Override public void pickButton(int slot) {
+        pendingSlot = slot; pendingButton = true;
+        startActivityForResult(new Intent(this, AppPickerActivity.class)
+                .putExtra("slot", slot).putExtra("button", true), REQ_PICK_BUTTON);
+    }
+
+    @Override public void openSettings() { startActivity(new Intent(this, SettingsActivity.class)); }
+    @Override public void openEngine() { startActivity(new Intent(this, EngineActivity.class)); }
+
+    @Override public void stockHome() {
+        Intent home = Apps.stockHome(this);
+        if (home != null) launchWithoutRecord(home);
+        else Toast.makeText(this, "No other home app found", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override public void setBrightness(float brightness) {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = Math.max(0.05f, Math.min(1f, brightness));
+        getWindow().setAttributes(lp);
+    }
+
+    @Override public void resetTrip() { trip.reset(); }
+
+    @Override public void toggleMute() {
+        boolean muted = !isMuted();
+        Prefs.setBool(this, Prefs.MUTE, muted);
+        audio.setStreamMute(AudioManager.STREAM_MUSIC, muted);
+    }
+
+    @Override public boolean isMuted() { return Prefs.bool(this, Prefs.MUTE, false); }
+}

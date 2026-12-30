@@ -1,0 +1,102 @@
+package com.carlauncher;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** All persistent settings and cached data. No external storage, no network calls here. */
+final class Prefs {
+    static final String NAME = "carlauncher";
+
+    static final String THEME = "theme";              // auto | day | night
+    static final String NIGHT_BRIGHTNESS = "night_brightness";
+    static final String UNITS = "units";              // kmh | mph
+    static final String SPEED_LIMIT = "speed_limit";  // km/h, 0 = off
+    static final String CLOCK_24 = "clock_24";
+    static final String WEATHER = "weather";
+    static final String IMMERSIVE = "immersive";
+    static final String TILE = "tile_";               // tile_<n> = "pkg" or "pkg/Activity"
+    static final String MCU_ACTION = "mcu_action";
+    static final String MCU_KEY_EXTRA = "mcu_key_extra";
+    static final String MCU_GEAR_EXTRA = "mcu_gear_extra";
+    static final String MCU_RPM_EXTRA = "mcu_rpm_extra";
+    static final String MCU_ILL_EXTRA = "mcu_ill_extra";
+    static final String WX_LAT = "wx_lat";
+    static final String WX_LON = "wx_lon";
+    static final String WX_TIME = "wx_time";
+    static final String WX_TEXT = "wx_text";
+    static final String WX_TEMP = "wx_temp";
+    static final String WX_AQI = "wx_aqi";
+    static final String WX_PM25 = "wx_pm25";
+    static final String WX_PM10 = "wx_pm10";
+    static final String WX_ALERT = "wx_alert";
+    static final String WX_CODE = "wx_code";
+    static final String WX_WIND = "wx_wind";
+    static final String WX_AQI_NUM = "wx_aqi_num";
+    static final String PARKING_START = "parking_start";
+    static final String DIST_TOTAL_M = "dist_total_m";
+    static final String DIST_DAY_PREFIX = "dist_day_";
+    static final String QUICK_SLOT = "quick_slot_"; // optional icon-grid slot override
+
+    // Car home feature settings
+    static final String CAR_SHAPE = "car_shape";        // sedan | suv | hatch | coupe | custom
+    static final String CAR_COLOR = "car_color";        // 0xFFRRGGBB
+    static final String CAR_IMAGE = "car_image";        // path to chosen photo inside filesDir
+    static final String INTRO = "intro";                // startup animation on/off
+    static final String VOICE = "voice";                // 0=off | 1=tts | 2=custom | 3=chime
+    static final String VOICE_WAIT = "voice_wait";      // seconds
+    static final String VOICE_EVERY = "voice_every";
+    static final String VOICE_MSG = "voice_msg";        // custom TTS greeting text
+    static final String OPEN_AT_START = "open_at_start";
+    static final String OBD_PLUG = "obd_plug";          // "wifi:<ip>" or "bt:<mac>"
+    static final String OBD_NAME = "obd_name";
+    static final String OBD_CC = "obd_cc";              // engine displacement for fuel estimate
+    static final String MUTE = "muted";
+    static final String MEDIA_ART = "media_art";        // show thumbnail / album art on media card
+    static final String MAPS_APP = "maps_app";
+    static final String HOME_GEO = "home_geo";
+    static final String WORK_GEO = "work_geo";
+    static final String AUTO_APP = "auto_app";          // "" | "openheadunit" | "other:<id>"
+    static final String BUTTON = "button_";             // button_<0..3> = pkg/Activity
+    static final String HIDDEN = "hidden_apps";
+    static final String FUEL = "fuel_enabled";
+    static final String DRIVE_SERVICE = "drive_service";
+    static final String GPS_CLOCK = "gps_clock";
+    static final String FLOAT_BACK = "float_back";
+    static final String SETUP_DONE = "setup_done";
+    static final String SETUP_SEEN = "setup_seen";
+    static final String CRASH = "crash";
+    static final String CRASH_AT = "crash_at";
+
+    private Prefs() {}
+
+    private static SharedPreferences sp(Context c) {
+        return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+
+    static String str(Context c, String key, String def) { return sp(c).getString(key, def); }
+    static void setStr(Context c, String key, String val) { sp(c).edit().putString(key, val).apply(); }
+    static boolean bool(Context c, String key, boolean def) { return sp(c).getBoolean(key, def); }
+    static void setBool(Context c, String key, boolean val) { sp(c).edit().putBoolean(key, val).apply(); }
+    static int integer(Context c, String key, int def) { return sp(c).getInt(key, def); }
+    static void setInt(Context c, String key, int val) { sp(c).edit().putInt(key, val).apply(); }
+    static long lng(Context c, String key, long def) { return sp(c).getLong(key, def); }
+    static void setLng(Context c, String key, long val) { sp(c).edit().putLong(key, val).apply(); }
+    static float flt(Context c, String key, float def) { return sp(c).getFloat(key, def); }
+    static void setFlt(Context c, String key, float val) { sp(c).edit().putFloat(key, val).apply(); }
+
+    static String tileOverride(Context c, int slot) { return str(c, TILE + slot, ""); }
+    static void tileOverride(Context c, int slot, String value) {
+        if (value == null || value.isEmpty()) sp(c).edit().remove(TILE + slot).apply();
+        else setStr(c, TILE + slot, value);
+    }
+
+    static boolean internetAvailable(Context c) {
+        return c.getPackageManager().checkPermission(
+                android.Manifest.permission.INTERNET, c.getPackageName())
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    static boolean weatherEnabled(Context c) {
+        return internetAvailable(c) && bool(c, WEATHER, true);
+    }
+}

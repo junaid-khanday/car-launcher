@@ -1,0 +1,1486 @@
+package com.carlauncher;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextPaint;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.PopupMenu;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Clean Canvas car dashboard UI matching a warm dark/light 3-column automotive layout
+ * (dot-matrix car/speed/clock gauge, Map + Work/Home, AQI + Weather, Parking timer / Fuel station,
+ * Media controls, Mute bar, and 3x2 quick icons grid). Adapts cleanly to upright screens.
+ */
+final class HomeView extends View {
+    interface Actions {
+        void launch(Intent intent);
+        void pickTile(int slot);
+        void pickButton(int slot);
+        void openSettings();
+        void openEngine();
+        void stockHome();
+        void goBack();
+        void setBrightness(float brightness);
+        void resetTrip();
+        void toggleMute();
+        boolean isMuted();
+        void openInCardVideo();
+        boolean isInCardVideoOpen();
+        void openInCardMap(String destOrQuery);
+        boolean isInCardMapOpen();
+        void onOverlayVisibilityChanged();
+    }
+
+    private static final int HIT_GAUGE = 1,
+            HIT_MAP = 10, HIT_WORK = 11, HIT_HOME = 12,
+            HIT_AQI_WX = 20,
+            HIT_UTIL_TOP = 30, HIT_UTIL_BOT = 31,
+            HIT_MEDIA_CARD = 40, HIT_MEDIA_PREV = 41, HIT_MEDIA_PLAY = 42, HIT_MEDIA_NEXT = 43,
+            HIT_MEDIA_VIDEO = 44,
+            HIT_MUTE = 50,
+            HIT_ICON_BASE = 60, // 0..5 -> 60..65
+            HIT_DRAWER_CAR = 80, HIT_DRAWER_ENGINE = 81, HIT_DRAWER_SETTINGS = 82,
+            HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85,
+            HIT_CAR_CLOSE = 90, HIT_CAR_SHAPE_BASE = 91, HIT_CAR_COLOR_BASE = 100, HIT_CAR_PHOTO = 120;
+
+    private static final int QUICK_COUNT = 6; // Videos, Music, Radio, Bluetooth, Light/Dark, All apps
+    private static final String[] SHAPE_KEYS = {"hatch", "suv", "sedan", "coupe"};
+    private static final String[] SHAPE_LABELS = {"Hatchback", "SUV", "Sedan", "Coupe"};
+    private static final String[] COLOR_LABELS = {"White", "Silver", "Grey", "Black", "Red", "Blue", "Green", "Orange"};
+
+    private final Context c;
+    private final Actions actions;
+    final MediaHub media;
+    final TripTracker trip;
+    final VehicleBridge vehicle;
+    private final WeatherClient weather;
+    private final CarGauge gauge;
+    private final CarArt pickerArt;
+
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Typeface boldFace = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
+    private final Typeface medFace = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
+    private final Path path = new Path();
+    private final RectF tmp = new RectF();
+
+    // Layout rects
+    private final RectF gaugeRect = new RectF();
+    private final RectF mapCardRect = new RectF();
+    private final RectF mapTopRect = new RectF();
+    private final RectF workRect = new RectF();
+    private final RectF homeRect = new RectF();
+    private final RectF wxCardRect = new RectF();
+    private final RectF utilCardRect = new RectF();
+    private final RectF utilTopRect = new RectF();
+    private final RectF utilBotRect = new RectF();
+    private final RectF mediaCardRect = new RectF();
+    private final RectF mediaVideoBtnRect = new RectF();
+    private final RectF[] mediaBtnRects = new RectF[3];
+    private final RectF muteRect = new RectF();
+    private final RectF iconsCardRect = new RectF();
+    private final RectF[] iconRects = new RectF[QUICK_COUNT];
+
+    // Overlay rects (All Apps drawer & Your Car picker)
+    private final RectF[] drawerBtns = new RectF[5];
+    private final List<RectF> drawerAppRects = new ArrayList<>();
+    private final RectF carCloseRect = new RectF();
+    private final RectF[] carShapeRects = new RectF[4];
+    private final RectF[] carColorRects = new RectF[8];
+    private final RectF carPhotoRect = new RectF();
+
+    private Apps.Resolved[] tiles = new Apps.Resolved[Apps.SLOT_COUNT];
+    private List<Apps.AppItem> drawerApps;
+    private boolean drawerOpen;
+    private boolean carPickerOpen;
+    private int drawerScroll;
+    private int drawerCols = 5;
+    private float drawerRowH;
+    private boolean night;
+    private boolean brightnessSet;
+    private float brightness = 1f;
+    private WeatherClient.Info wx = new WeatherClient.Info();
+    private boolean introShown;
+    private int pressed = -1;
+    private int longPressTarget = -1;
+    private float touchX, downY;
+    private boolean scrolling;
+
+    private final String[] quickLabels = new String[QUICK_COUNT];
+    private android.graphics.LinearGradient mediaScrim;
+    private String mediaScrimKey = "";
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() {
+            updateDayNight();
+            invalidate();
+            // Save CPU/battery on low-power head units: 33ms intro, 1s driving, 10s parked idle
+            long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f ? 1000 : 10000);
+            handler.postDelayed(this, delay);
+        }
+    };
+    private final Runnable longPress = new Runnable() {
+        @Override public void run() {
+            int t = longPressTarget;
+            longPressTarget = -1;
+            if (t < 0) return;
+            pressed = -1;
+            try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
+            if (t == HIT_GAUGE) {
+                showQuickMenu();
+            } else if (t == HIT_MAP) {
+                Intent m = Shortcuts.maps(c);
+                if (m != null) actions.launch(m);
+            } else if (t == HIT_MEDIA_CARD) {
+                Intent mi = media.openApp();
+                if (mi != null) actions.launch(mi);
+            } else if (t >= HIT_ICON_BASE && t < HIT_ICON_BASE + 4) {
+                actions.pickButton(t - HIT_ICON_BASE);
+            } else if (t == HIT_DRAWER_APP) {
+                toggleHiddenApp(touchX, downY);
+            }
+        }
+    };
+
+    HomeView(Context c, Actions actions, MediaHub media, TripTracker trip) {
+        super(c);
+        this.c = c;
+        this.actions = actions;
+        this.media = media;
+        this.trip = trip;
+        this.gauge = new CarGauge(c);
+        this.pickerArt = new CarArt(c);
+        this.vehicle = new VehicleBridge(c, new VehicleBridge.Listener() {
+            @Override public void onVehicleState() { updateDayNight(); invalidate(); }
+            @Override public void onSteeringKey(int keyCode) {
+                VehicleBridge.handleKey(keyCode, HomeView.this.media, null);
+            }
+        });
+        this.weather = Prefs.internetAvailable(c) ? new WeatherClient(c, new WeatherClient.Callback() {
+            @Override public void onWeather(WeatherClient.Info info) { wx = info; invalidate(); }
+        }) : null;
+
+        for (int i = 0; i < 3; i++) mediaBtnRects[i] = new RectF();
+        for (int i = 0; i < QUICK_COUNT; i++) iconRects[i] = new RectF();
+        for (int i = 0; i < 5; i++) drawerBtns[i] = new RectF();
+        for (int i = 0; i < 4; i++) carShapeRects[i] = new RectF();
+        for (int i = 0; i < 8; i++) carColorRects[i] = new RectF();
+
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+
+        setFocusable(true);
+        setWillNotDraw(false);
+        wx = weather == null ? new WeatherClient.Info() : weather.cached();
+        updateDayNight();
+    }
+
+    void onResume() {
+        vehicle.register();
+        refreshTiles();
+        media.refresh();
+        trip.start();
+        if (!introShown) {
+            introShown = true;
+            gauge.startIntro(Prefs.bool(c, Prefs.INTRO, true));
+        }
+        handler.removeCallbacks(ticker);
+        handler.post(ticker);
+        maybeFetchWeather(true);
+    }
+
+    void onPause() {
+        handler.removeCallbacks(ticker);
+        handler.removeCallbacks(longPress);
+        trip.stop();
+    }
+
+    void onDestroy() {
+        handler.removeCallbacks(ticker);
+        handler.removeCallbacks(longPress);
+        vehicle.unregister();
+        gauge.release();
+        releaseDrawerApps();
+    }
+
+    void onLowMemory() {
+        if (!drawerOpen) releaseDrawerApps();
+        gauge.release();
+    }
+
+    private void releaseDrawerApps() {
+        if (drawerApps != null) {
+            for (Apps.AppItem a : drawerApps) a.releaseIcon();
+            drawerApps = null;
+        }
+        drawerAppRects.clear();
+    }
+
+    void refreshTiles() {
+        List<Apps.AppItem> apps = Apps.launchableApps(c);
+        for (int i = 0; i < Apps.SLOT_COUNT; i++) tiles[i] = Apps.resolve(c, i, apps);
+        releaseDrawerApps();
+        invalidate();
+    }
+
+    void refreshVehicleConfig() { vehicle.register(); invalidate(); }
+
+    boolean closeDrawer() {
+        if (carPickerOpen) {
+            carPickerOpen = false;
+            actions.onOverlayVisibilityChanged();
+            invalidate();
+            return true;
+        }
+        if (!drawerOpen) return false;
+        drawerOpen = false;
+        drawerScroll = 0;
+        releaseDrawerApps();
+        actions.onOverlayVisibilityChanged();
+        invalidate();
+        return true;
+    }
+
+    private void maybeFetchWeather(boolean force) {
+        if (weather == null || !Prefs.weatherEnabled(c) || !trip.hasCoords()) return;
+        weather.refresh(trip.latitude(), trip.longitude(), force);
+    }
+
+    private void updateDayNight() {
+        boolean n = computeNight();
+        if (n != night || !brightnessSet) {
+            night = n;
+            brightnessSet = true;
+            actions.setBrightness(night ? Prefs.flt(c, Prefs.NIGHT_BRIGHTNESS, 0.72f) : 1f);
+        }
+    }
+
+    private boolean computeNight() {
+        String mode = Prefs.str(c, Prefs.THEME, "auto");
+        if ("day".equals(mode)) return false;
+        if ("night".equals(mode)) return true;
+        if (vehicle.state().illOn) return true;
+        int ui = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return ui == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void toggleTheme() {
+        String next = night ? "day" : "night";
+        Prefs.setStr(c, Prefs.THEME, next);
+        updateDayNight();
+        invalidate();
+    }
+
+    private int col(int day, int dark) { return night ? dark : day; }
+    private float dp(float v) { return v * c.getResources().getDisplayMetrics().density; }
+
+    @Override protected void onDraw(Canvas canvas) {
+        try {
+            drawInternal(canvas);
+        } catch (Throwable t) {
+            android.util.Log.e("CarLauncher", "onDraw failed", t);
+        }
+    }
+
+    private void drawInternal(Canvas cv) {
+        int w = getWidth(), h = getHeight();
+        if (w < 10 || h < 10) return;
+
+        // Warm automotive palette
+        int bg       = col(0xFFC9C8C3, 0xFF0A0808);
+        int card     = col(0xFFDCDCD6, 0xFF171313);
+        int pressBg  = col(0xFFCFCFC7, 0xFF241E1E);
+        int divider  = col(0xFFB8B7B0, 0xFF2A2422);
+        int fg       = col(0xFF181512, 0xFFF2ECE4);
+        int sub      = col(0xFF47433B, 0xFFA69C91);
+        int accent   = col(0xFF5C5530, 0xFFD4BE82);
+        int litDot   = col(0xFF635B35, 0xFFD83A3A);
+        int unlitDot = col(0xFFB4B3AC, 0xFF3E3634);
+        int warn     = col(0xFFC62828, 0xFFFF5252);
+
+        cv.drawColor(bg);
+
+        float pad = dp(12);
+        float gap = dp(10);
+        boolean portrait = h > w * 1.15f;
+
+        if (portrait) {
+            float colW = (w - pad * 2 - gap) / 2f;
+            float leftX = pad, rightX = pad + colW + gap;
+            float topH = (h - pad * 2 - gap) * 0.62f;
+            float botY = pad + topH + gap;
+            float botH = h - pad - botY;
+
+            // Top-left: Gauge card
+            gaugeRect.set(leftX, pad, leftX + colW, pad + topH);
+            drawGauge(cv, card, divider, fg, sub, accent, litDot, unlitDot, warn);
+
+            // Top-right: Map + Weather + Utility
+            drawMiddleColumn(cv, rightX, pad, colW, topH, gap, card, pressBg, divider, fg, sub, accent, warn);
+
+            // Bottom-left: 3x2 Icons
+            iconsCardRect.set(leftX, botY, leftX + colW, botY + botH);
+            drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
+
+            // Bottom-right: Media + Mute
+            float muteH = Math.max(dp(64), botH * 0.30f);
+            mediaCardRect.set(rightX, botY, rightX + colW, botY + botH - muteH - gap);
+            muteRect.set(rightX, mediaCardRect.bottom + gap, rightX + colW, botY + botH);
+            drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
+            drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
+        } else {
+            // Wide 3-column layout matching 1-home.png / 2-driving.png / 3-light.png / 5-no-fuel-log.png
+            float availW = w - pad * 2 - gap * 2;
+            float leftW = availW * 0.355f;
+            float midW  = availW * 0.350f;
+            float rightW = availW - leftW - midW;
+
+            float x1 = pad;
+            float x2 = x1 + leftW + gap;
+            float x3 = x2 + midW + gap;
+            float colH = h - pad * 2;
+
+            // Column 1: Gauge + Car/Speed + Clock + Stats
+            gaugeRect.set(x1, pad, x1 + leftW, pad + colH);
+            drawGauge(cv, card, divider, fg, sub, accent, litDot, unlitDot, warn);
+
+            // Column 2: Map/Work/Home + AQI/Weather + Utility rows
+            drawMiddleColumn(cv, x2, pad, midW, colH, gap, card, pressBg, divider, fg, sub, accent, warn);
+
+            // Column 3: Media + Mute + 3x2 Quick Icons
+            float mediaH = (colH - gap * 2) * 0.39f;
+            float muteH  = (colH - gap * 2) * 0.17f;
+            float iconsH = colH - gap * 2 - mediaH - muteH;
+
+            mediaCardRect.set(x3, pad, x3 + rightW, pad + mediaH);
+            muteRect.set(x3, mediaCardRect.bottom + gap, x3 + rightW, mediaCardRect.bottom + gap + muteH);
+            iconsCardRect.set(x3, muteRect.bottom + gap, x3 + rightW, pad + colH);
+
+            drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
+            drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
+            drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
+        }
+
+        if (carPickerOpen) {
+            drawCarPickerOverlay(cv, w, h, bg, card, pressBg, divider, fg, sub, accent);
+        } else if (drawerOpen) {
+            drawDrawerOverlay(cv, w, h, bg, card, pressBg, divider, fg, sub, accent);
+        }
+    }
+
+    private void drawGauge(Canvas cv, int card, int divider, int fg, int sub, int accent,
+                           int litDot, int unlitDot, int warn) {
+        String shape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
+        int carColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFC62828);
+        boolean mph = "mph".equals(Prefs.str(c, Prefs.UNITS, "kmh"));
+        gauge.draw(cv, gaugeRect, trip.speedKmh(), Prefs.integer(c, Prefs.SPEED_LIMIT, 0),
+                mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn);
+    }
+
+    private void drawMiddleColumn(Canvas cv, float x, float y, float w, float h, float gap,
+                                  int card, int pressBg, int divider, int fg, int sub, int accent, int warn) {
+        float mapH = (h - gap * 2) * 0.37f;
+        float wxH  = (h - gap * 2) * 0.21f;
+        float utilH = h - gap * 2 - mapH - wxH;
+
+        // 1. Map / Work / Home
+        mapCardRect.set(x, y, x + w, y + mapH);
+        drawRound(cv, mapCardRect, dp(14), card);
+        float splitY = mapCardRect.top + mapH * 0.64f;
+        mapTopRect.set(x, y, x + w, splitY);
+        workRect.set(x, splitY, x + w / 2f, mapCardRect.bottom);
+        homeRect.set(x + w / 2f, splitY, x + w, mapCardRect.bottom);
+
+        if (pressed == HIT_MAP) drawRoundTop(cv, mapTopRect, dp(14), pressBg);
+        if (pressed == HIT_WORK) drawRoundBottomLeft(cv, workRect, dp(14), pressBg);
+        if (pressed == HIT_HOME) drawRoundBottomRight(cv, homeRect, dp(14), pressBg);
+
+        // Dividers
+        paint.setColor(divider);
+        paint.setStrokeWidth(dp(1));
+        cv.drawLine(mapCardRect.left, splitY, mapCardRect.right, splitY, paint);
+        cv.drawLine(mapCardRect.centerX(), splitY, mapCardRect.centerX(), mapCardRect.bottom, paint);
+
+        // Map title + subtitle
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(28), Math.min(dp(50), mapTopRect.height() * 0.44f)));
+        text.setColor(fg);
+        cv.drawText("Map", mapTopRect.left + dp(20), mapTopRect.top + mapTopRect.height() * 0.56f, text);
+
+        String mapsName = tiles[Apps.MAPS] != null ? tiles[Apps.MAPS].label : "Google Maps";
+        text.setTypeface(medFace);
+        text.setTextSize(Math.max(dp(12), Math.min(dp(16), mapTopRect.height() * 0.14f)));
+        text.setColor(sub);
+        drawEllipsis(cv, "Open " + mapsName, mapTopRect.left + dp(20),
+                mapTopRect.top + mapTopRect.height() * 0.80f, mapTopRect.width() - dp(90));
+
+        // Navigation arrow icon on right
+        float navSz = Math.min(dp(44), mapTopRect.height() * 0.46f);
+        drawNavArrow(cv, mapTopRect.right - dp(22) - navSz * 0.5f, mapTopRect.centerY() + dp(2), navSz, accent);
+
+        // Work / Home labels
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(15), Math.min(dp(21), workRect.height() * 0.36f)));
+        text.setColor(fg);
+        cv.drawText("Work", workRect.centerX(), workRect.centerY() + text.getTextSize() * 0.34f, text);
+        cv.drawText("Home", homeRect.centerX(), homeRect.centerY() + text.getTextSize() * 0.34f, text);
+
+        // 2. AQI & Weather card
+        float wy = mapCardRect.bottom + gap;
+        wxCardRect.set(x, wy, x + w, wy + wxH);
+        drawRound(cv, wxCardRect, dp(14), pressed == HIT_AQI_WX ? pressBg : card);
+
+        // Colored AQI stripe on left edge (clipped inside rounded rect)
+        int aqiVal = wx.aqiNum;
+        int aqiColor = aqiColor(aqiVal);
+        cv.save();
+        path.reset();
+        path.addRoundRect(wxCardRect, dp(14), dp(14), Path.Direction.CW);
+        cv.clipPath(path);
+        paint.setColor(aqiColor);
+        cv.drawRect(wxCardRect.left, wxCardRect.top, wxCardRect.left + dp(8), wxCardRect.bottom, paint);
+        cv.restore();
+
+        // Vertical divider
+        float wxMidX = wxCardRect.left + wxCardRect.width() * 0.48f;
+        paint.setColor(divider);
+        paint.setStrokeWidth(dp(1));
+        cv.drawLine(wxMidX, wxCardRect.top + dp(12), wxMidX, wxCardRect.bottom - dp(12), paint);
+
+        // Left: AQI
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(26), Math.min(dp(40), wxH * 0.42f)));
+        text.setColor(fg);
+        String aqiStr = aqiVal >= 0 ? String.valueOf(aqiVal) : "--";
+        cv.drawText(aqiStr, wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.56f, text);
+        text.setTypeface(medFace);
+        text.setTextSize(Math.max(dp(11), Math.min(dp(14), wxH * 0.14f)));
+        text.setColor(sub);
+        drawEllipsis(cv, aqiLabel(aqiVal), wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.80f,
+                wxMidX - wxCardRect.left - dp(26));
+
+        // Right: Weather icon + Temp + Description
+        float wIconSz = Math.min(dp(34), wxH * 0.36f);
+        float wIconCx = wxMidX + dp(30);
+        drawWeatherIcon(cv, wx.code, wIconCx, wxCardRect.centerY(), wIconSz, accent);
+        float wTextX = wIconCx + wIconSz * 0.72f;
+        float wTextMax = wxCardRect.right - dp(12) - wTextX;
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(24), Math.min(dp(38), wxH * 0.40f)));
+        text.setColor(fg);
+        cv.drawText(wx.temp.isEmpty() ? "--°" : wx.temp, wTextX, wxCardRect.top + wxH * 0.54f, text);
+        text.setTypeface(medFace);
+        text.setTextSize(Math.max(dp(11), Math.min(dp(14), wxH * 0.14f)));
+        text.setColor(wx.alert.isEmpty() ? sub : warn);
+        String wxDesc = !wx.alert.isEmpty() ? wx.alert : (wx.text.isEmpty() ? "No weather" : wx.text);
+        drawEllipsis(cv, wxDesc, wTextX, wxCardRect.top + wxH * 0.79f, wTextMax);
+
+        // 3. Utility card (Parking timer + Fuel station while parked; Fuel station + Parking while driving)
+        float uy = wxCardRect.bottom + gap;
+        utilCardRect.set(x, uy, x + w, uy + utilH);
+        drawRound(cv, utilCardRect, dp(14), card);
+        float uMidY = utilCardRect.centerY();
+        utilTopRect.set(x, uy, x + w, uMidY);
+        utilBotRect.set(x, uMidY, x + w, utilCardRect.bottom);
+
+        if (pressed == HIT_UTIL_TOP) drawRoundTop(cv, utilTopRect, dp(14), pressBg);
+        if (pressed == HIT_UTIL_BOT) drawRoundBottom(cv, utilBotRect, dp(14), pressBg);
+
+        paint.setColor(divider);
+        paint.setStrokeWidth(dp(1));
+        cv.drawLine(utilCardRect.left + dp(16), uMidY, utilCardRect.right - dp(16), uMidY, paint);
+
+        boolean driving = trip.speedKmh() > 2f;
+        if (driving) {
+            drawUtilRow(cv, utilTopRect, "Fuel station", "Nearest on the map", fg, sub, accent, 1);
+            drawUtilRow(cv, utilBotRect, "Parking", "Nearest on the map", fg, sub, accent, 2);
+        } else {
+            long parkStart = Prefs.lng(c, Prefs.PARKING_START, 0);
+            String pSub = parkStart > 0 ? formatElapsed(System.currentTimeMillis() - parkStart) + "  ·  tap to stop" : "Tap to start";
+            drawUtilRow(cv, utilTopRect, "Parking timer", pSub, fg, parkStart > 0 ? accent : sub, accent, 0);
+            drawUtilRow(cv, utilBotRect, "Fuel station", "Nearest on the map", fg, sub, accent, 1);
+        }
+    }
+
+    private void drawUtilRow(Canvas cv, RectF r, String title, String subtitle,
+                             int fg, int sub, int accent, int iconType) {
+        float iconSz = Math.min(dp(34), r.height() * 0.42f);
+        float iconCx = r.right - dp(22) - iconSz * 0.5f;
+        float textMax = iconCx - iconSz * 0.7f - (r.left + dp(20));
+
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(16), Math.min(dp(23), r.height() * 0.25f)));
+        text.setColor(fg);
+        drawEllipsis(cv, title, r.left + dp(20), r.top + r.height() * 0.48f, textMax);
+
+        text.setTypeface(medFace);
+        text.setTextSize(Math.max(dp(11), Math.min(dp(14), r.height() * 0.16f)));
+        text.setColor(sub);
+        drawEllipsis(cv, subtitle, r.left + dp(20), r.top + r.height() * 0.73f, textMax);
+
+        if (iconType == 0) drawClockIcon(cv, iconCx, r.centerY(), iconSz, accent);
+        else if (iconType == 1) drawPumpIcon(cv, iconCx, r.centerY(), iconSz, accent);
+        else drawParkIcon(cv, iconCx, r.centerY(), iconSz, accent);
+    }
+
+    private void notifyVideoBounds() {}
+    RectF mediaCardBounds() { return new RectF(mediaCardRect); }
+    RectF mapCardBounds() { return new RectF(mapCardRect); }
+    boolean isOverlayOpen() { return drawerOpen || carPickerOpen; }
+
+    private void drawMediaCard(Canvas cv, RectF r, int card, int pressBg, int fg, int sub, int accent) {
+        drawRound(cv, r, dp(14), card);
+        String title = media.title();
+        String app = media.appLabel();
+        boolean hasTrack = title != null && !title.trim().isEmpty();
+        boolean showArt = Prefs.bool(c, Prefs.MEDIA_ART, true);
+        Bitmap art = showArt ? media.art() : null;
+        boolean videoMode = media.isVideoApp() && art != null;
+        boolean hasBackdrop = art != null && hasTrack;
+
+        int titleCol = fg;
+        int subCol = sub;
+        int ctrlCol = accent;
+
+        if (hasBackdrop) {
+            // Draw video thumbnail / album artwork center-cropped inside the rounded media card
+            cv.save();
+            path.reset();
+            path.addRoundRect(r, dp(14), dp(14), Path.Direction.CW);
+            cv.clipPath(path);
+
+            float bw = art.getWidth(), bh = art.getHeight();
+            float scale = Math.max(r.width() / bw, r.height() / bh);
+            float dw = bw * scale, dh = bh * scale;
+            float left = r.centerX() - dw / 2f;
+            float top = r.centerY() - dh / 2f;
+            paint.setAlpha(videoMode ? 235 : (night ? 105 : 90));
+            cv.drawBitmap(art, null, new RectF(left, top, left + dw, top + dh), paint);
+            paint.setAlpha(255);
+
+            // Cached scrim shader so title and controls remain crisp with zero per-frame allocation
+            String sk = Math.round(r.top) + "|" + Math.round(r.bottom) + "|" + videoMode + "|" + night;
+            if (mediaScrim == null || !sk.equals(mediaScrimKey)) {
+                mediaScrimKey = sk;
+                mediaScrim = new android.graphics.LinearGradient(
+                        0, r.top, 0, r.bottom,
+                        new int[]{videoMode ? 0xB80A0808 : (night ? 0xCC171313 : 0xD0DCDCD6),
+                                videoMode ? 0x550A0808 : (night ? 0xAA171313 : 0xBBDCDBD5),
+                                videoMode ? 0xD40A0808 : (night ? 0xE6171313 : 0xE8DCDCD6)},
+                        new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP);
+            }
+            paint.setShader(mediaScrim);
+            cv.drawRect(r, paint);
+            paint.setShader(null);
+            cv.restore();
+
+            if (videoMode) {
+                titleCol = 0xFFF2ECE4;
+                subCol = 0xFFD8D0C6;
+                ctrlCol = 0xFFD4BE82;
+            }
+        }
+
+        // Small top-right button to launch live in-card YouTube player
+        float vbW = dp(42), vbH = dp(28);
+        mediaVideoBtnRect.set(r.right - dp(14) - vbW, r.top + dp(12), r.right - dp(14), r.top + dp(12) + vbH);
+        drawRound(cv, mediaVideoBtnRect, dp(8), pressed == HIT_MEDIA_VIDEO ? ctrlCol : (videoMode ? 0x88000000 : pressBg));
+        drawVideoIcon(cv, mediaVideoBtnRect.centerX(), mediaVideoBtnRect.centerY(), dp(18),
+                pressed == HIT_MEDIA_VIDEO ? card : ctrlCol);
+
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(17), Math.min(dp(24), r.height() * 0.14f)));
+        text.setColor(titleCol);
+        String topLine = hasTrack ? title : (media.hasPermission() ? "Nothing playing" : "Music player");
+        drawEllipsis(cv, topLine, r.left + dp(18), r.top + dp(34), r.width() - dp(36) - vbW - dp(8));
+
+        text.setTypeface(medFace);
+        text.setTextSize(Math.max(dp(12), Math.min(dp(15), r.height() * 0.085f)));
+        text.setColor(subCol);
+        String subLine;
+        if (hasTrack) {
+            if (videoMode) {
+                subLine = (app != null ? "Video · " + app : "Video");
+            } else {
+                subLine = app != null ? "Playing in " + app : (media.artist() == null ? "" : media.artist());
+            }
+        } else {
+            subLine = media.hasPermission() ? "Tap play or video icon" : "Grant song access in Settings";
+        }
+        drawEllipsis(cv, subLine, r.left + dp(18), r.top + dp(56), r.width() - dp(36));
+
+        // 3 large evenly spaced controls: Prev |<, Play/Pause, Next >|
+        float ctrlTop = r.top + r.height() * 0.44f;
+        float ctrlH = r.bottom - dp(12) - ctrlTop;
+        float btnW = (r.width() - dp(24)) / 3f;
+        for (int i = 0; i < 3; i++) {
+            float bx = r.left + dp(12) + i * btnW;
+            mediaBtnRects[i].set(bx, ctrlTop, bx + btnW, ctrlTop + ctrlH);
+            if (pressed == HIT_MEDIA_PREV + i) {
+                drawRound(cv, mediaBtnRects[i], dp(12), videoMode ? 0x55000000 : pressBg);
+            }
+        }
+
+        float smallSz = Math.min(dp(30), Math.min(btnW * 0.34f, ctrlH * 0.36f));
+        float playSz  = Math.min(dp(42), Math.min(btnW * 0.46f, ctrlH * 0.48f));
+
+        drawPrevIcon(cv, mediaBtnRects[0].centerX(), mediaBtnRects[0].centerY(), smallSz, ctrlCol);
+        if (media.isPlaying()) {
+            drawPauseIcon(cv, mediaBtnRects[1].centerX(), mediaBtnRects[1].centerY(), playSz, ctrlCol);
+        } else {
+            drawPlayIcon(cv, mediaBtnRects[1].centerX(), mediaBtnRects[1].centerY(), playSz, ctrlCol);
+        }
+        drawNextIcon(cv, mediaBtnRects[2].centerX(), mediaBtnRects[2].centerY(), smallSz, ctrlCol);
+    }
+
+    private void drawMuteCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent, int warn) {
+        boolean muted = actions.isMuted();
+        drawRound(cv, r, dp(14), pressed == HIT_MUTE ? pressBg : card);
+        float iconSz = Math.min(dp(30), r.height() * 0.40f);
+        String label = muted ? "Muted" : "Mute";
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(20), Math.min(dp(30), r.height() * 0.34f)));
+        float tw = text.measureText(label);
+        float totalW = iconSz + dp(12) + tw;
+        float startX = r.centerX() - totalW / 2f;
+
+        drawSpeakerIcon(cv, startX + iconSz / 2f, r.centerY(), iconSz, muted ? warn : fg, muted);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setColor(muted ? warn : fg);
+        cv.drawText(label, startX + iconSz + dp(12), r.centerY() + text.getTextSize() * 0.34f, text);
+    }
+
+    private void drawIconsCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent) {
+        drawRound(cv, r, dp(14), card);
+        float cw = r.width() / 3f;
+        float ch = r.height() / 2f;
+        float iconSz = Math.min(dp(28), Math.min(cw, ch) * 0.32f);
+
+        quickLabels[0] = quickLabel(0, "Videos");
+        quickLabels[1] = quickLabel(1, "Music");
+        quickLabels[2] = quickLabel(2, "Radio");
+        quickLabels[3] = quickLabel(3, "Bluetooth");
+        quickLabels[4] = night ? "Light" : "Dark";
+        quickLabels[5] = "All apps";
+        String[] labels = quickLabels;
+
+        for (int i = 0; i < QUICK_COUNT; i++) {
+            int col = i % 3, row = i / 3;
+            float cx = r.left + col * cw;
+            float cy = r.top + row * ch;
+            iconRects[i].set(cx, cy, cx + cw, cy + ch);
+            if (pressed == HIT_ICON_BASE + i) {
+                tmp.set(cx + dp(6), cy + dp(6), cx + cw - dp(6), cy + ch - dp(6));
+                drawRound(cv, tmp, dp(12), pressBg);
+            }
+            float icX = iconRects[i].centerX();
+            float icY = iconRects[i].centerY() - dp(10);
+            switch (i) {
+                case 0: drawVideoIcon(cv, icX, icY, iconSz, accent); break;
+                case 1: drawMusicIcon(cv, icX, icY, iconSz, accent); break;
+                case 2: drawRadioIcon(cv, icX, icY, iconSz, accent); break;
+                case 3: drawBluetoothIcon(cv, icX, icY, iconSz, accent); break;
+                case 4:
+                    if (night) drawSunIcon(cv, icX, icY, iconSz, accent);
+                    else drawMoonIcon(cv, icX, icY, iconSz, accent);
+                    break;
+                case 5: drawAppsGridIcon(cv, icX, icY, iconSz, accent); break;
+            }
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTypeface(boldFace);
+            text.setTextSize(Math.max(dp(11), Math.min(dp(14), ch * 0.14f)));
+            text.setColor(fg);
+            drawEllipsisCentered(cv, labels[i], icX, icY + iconSz * 0.5f + dp(18), cw - dp(8));
+        }
+    }
+
+    private String quickLabel(int slot, String fallback) {
+        String id = Prefs.str(c, Prefs.BUTTON + slot, "");
+        if (!id.isEmpty()) return Shortcuts.buttonLabel(c, slot);
+        return fallback;
+    }
+
+    // ---- All Apps Drawer (warm theme matching the dashboard) ----
+    private void drawDrawerOverlay(Canvas cv, int w, int h, int bg, int card, int pressBg,
+                                   int divider, int fg, int sub, int accent) {
+        cv.drawColor(bg);
+        float pad = dp(12), gap = dp(8), barH = dp(46);
+        String[] labels = {"Your car", "Engine", "Settings", "Stock home", "Close"};
+        float closeW = dp(86);
+        float pillW = (w - pad * 2 - closeW - gap * 4) / 4f;
+        for (int i = 0; i < 4; i++) {
+            float bx = pad + i * (pillW + gap);
+            drawerBtns[i].set(bx, pad, bx + pillW, pad + barH);
+        }
+        drawerBtns[4].set(w - pad - closeW, pad, w - pad, pad + barH);
+
+        for (int i = 0; i < 5; i++) {
+            drawRound(cv, drawerBtns[i], dp(12), pressed == HIT_DRAWER_CAR + i ? pressBg : card);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTypeface(boldFace);
+            text.setTextSize(dp(14));
+            text.setColor(i == 4 ? accent : fg);
+            cv.drawText(labels[i], drawerBtns[i].centerX(), drawerBtns[i].centerY() + dp(5), text);
+        }
+
+        if (drawerApps == null) drawerApps = Apps.launchableApps(c);
+        float top = pad + barH + gap;
+        cv.save();
+        cv.clipRect(0, top, w, h);
+        drawerCols = w >= dp(900) ? 5 : (w >= dp(640) ? 4 : 3);
+        float cellW = (w - pad * 2 - gap * (drawerCols - 1)) / drawerCols;
+        drawerRowH = dp(76);
+        int startRow = Math.max(0, drawerScroll);
+        int visRows = (int) Math.ceil((h - top) / (drawerRowH + gap)) + 1;
+        drawerAppRects.clear();
+        Set<String> hidden = Shortcuts.hidden(c);
+
+        for (int idx = startRow * drawerCols;
+             idx < drawerApps.size() && idx < (startRow + visRows + 1) * drawerCols; idx++) {
+            int pos = idx - startRow * drawerCols;
+            int col = pos % drawerCols, row = pos / drawerCols;
+            float x = pad + col * (cellW + gap);
+            float y = top + row * (drawerRowH + gap);
+            RectF r = new RectF(x, y, x + cellW, y + drawerRowH);
+            drawerAppRects.add(r);
+            Apps.AppItem app = drawerApps.get(idx);
+            boolean isHidden = hidden.contains(app.id());
+            drawRound(cv, r, dp(14), card);
+            Drawable d = app.icon(c.getPackageManager());
+            if (d != null) {
+                int s = (int) dp(34);
+                int ix = (int) (x + dp(12));
+                int iy = (int) (y + (drawerRowH - s) / 2f);
+                d.setBounds(ix, iy, ix + s, iy + s);
+                d.draw(cv);
+            }
+            text.setTextAlign(Paint.Align.LEFT);
+            text.setTypeface(boldFace);
+            text.setTextSize(dp(13));
+            text.setColor(isHidden ? sub : fg);
+            drawEllipsis(cv, (isHidden ? "(hidden) " : "") + app.label,
+                    x + dp(56), y + drawerRowH * 0.57f, cellW - dp(66));
+        }
+        cv.restore();
+    }
+
+    // ---- Inline "Your car" picker matching 4-your-car.png ----
+    private void drawCarPickerOverlay(Canvas cv, int w, int h, int bg, int card, int pressBg,
+                                      int divider, int fg, int sub, int accent) {
+        cv.drawColor(bg);
+        float pad = dp(12);
+        RectF panel = new RectF(pad, pad, w - pad, h - pad);
+        drawRound(cv, panel, dp(18), card);
+
+        float headH = dp(68);
+        carCloseRect.set(panel.right - headH, panel.top, panel.right, panel.top + headH);
+        paint.setColor(divider);
+        paint.setStrokeWidth(dp(1));
+        cv.drawLine(panel.left, panel.top + headH, panel.right, panel.top + headH, paint);
+        cv.drawLine(carCloseRect.left, panel.top, carCloseRect.left, panel.top + headH, paint);
+
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(30));
+        text.setColor(fg);
+        cv.drawText("Your car", panel.left + dp(24), panel.top + headH * 0.65f, text);
+        drawCloseIcon(cv, carCloseRect.centerX(), carCloseRect.centerY(), dp(24), accent);
+
+        String curShape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
+        int curColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFC62828);
+
+        float shapeTop = panel.top + headH;
+        float shapeH = (panel.height() - headH) * 0.44f;
+        float sw = panel.width() / 4f;
+        for (int i = 0; i < 4; i++) {
+            carShapeRects[i].set(panel.left + i * sw, shapeTop, panel.left + (i + 1) * sw, shapeTop + shapeH);
+            if (pressed == HIT_CAR_SHAPE_BASE + i) drawRound(cv, carShapeRects[i], dp(10), pressBg);
+            Bitmap b = pickerArt.get(SHAPE_KEYS[i], curColor, night);
+            float maxW = sw - dp(24), maxH = shapeH - dp(46);
+            float sc = Math.min(maxW / b.getWidth(), maxH / b.getHeight());
+            float dw = b.getWidth() * sc, dh = b.getHeight() * sc;
+            cv.drawBitmap(b, null, new RectF(carShapeRects[i].centerX() - dw / 2f,
+                    carShapeRects[i].top + dp(14) + (maxH - dh) / 2f,
+                    carShapeRects[i].centerX() + dw / 2f,
+                    carShapeRects[i].top + dp(14) + (maxH + dh) / 2f), paint);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTypeface(boldFace);
+            text.setTextSize(dp(15));
+            text.setColor(fg);
+            cv.drawText(SHAPE_LABELS[i], carShapeRects[i].centerX(), carShapeRects[i].bottom - dp(18), text);
+            if (SHAPE_KEYS[i].equals(curShape)
+                    || (i == 0 && "hatchback".equals(curShape))) {
+                paint.setColor(accent);
+                cv.drawRect(carShapeRects[i].centerX() - dp(32), carShapeRects[i].bottom - dp(8),
+                        carShapeRects[i].centerX() + dp(32), carShapeRects[i].bottom - dp(4), paint);
+            }
+        }
+
+        float colorTop = shapeTop + shapeH;
+        float colorH = (panel.height() - headH) * 0.32f;
+        paint.setColor(divider);
+        cv.drawLine(panel.left, colorTop, panel.right, colorTop, paint);
+        float cw = panel.width() / 8f;
+        for (int i = 0; i < 8; i++) {
+            carColorRects[i].set(panel.left + i * cw, colorTop, panel.left + (i + 1) * cw, colorTop + colorH);
+            float cr = Math.min(dp(22), Math.min(cw, colorH) * 0.28f);
+            paint.setColor(CarArt.COLORS[i]);
+            cv.drawCircle(carColorRects[i].centerX(), colorTop + colorH * 0.42f, cr, paint);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTypeface(medFace);
+            text.setTextSize(dp(12));
+            text.setColor(sub);
+            cv.drawText(COLOR_LABELS[i], carColorRects[i].centerX(), colorTop + colorH * 0.78f, text);
+            if (CarArt.COLORS[i] == curColor) {
+                paint.setColor(accent);
+                cv.drawRect(carColorRects[i].centerX() - dp(18), colorTop + colorH - dp(8),
+                        carColorRects[i].centerX() + dp(18), colorTop + colorH - dp(4), paint);
+            }
+        }
+
+        float photoTop = colorTop + colorH;
+        carPhotoRect.set(panel.left, photoTop, panel.right, panel.bottom);
+        paint.setColor(divider);
+        cv.drawLine(panel.left, photoTop, panel.right, photoTop, paint);
+        if (pressed == HIT_CAR_PHOTO) drawRoundBottom(cv, carPhotoRect, dp(18), pressBg);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(20));
+        text.setColor(fg);
+        cv.drawText("Use your own picture", panel.left + dp(24), photoTop + carPhotoRect.height() * 0.44f, text);
+        text.setTypeface(medFace);
+        text.setTextSize(dp(13));
+        text.setColor(sub);
+        cv.drawText("Opens Settings to pick a photo (plain background removed)", panel.left + dp(24),
+                photoTop + carPhotoRect.height() * 0.72f, text);
+        // Plus icon
+        stroke.setColor(accent);
+        stroke.setStrokeWidth(dp(2.5f));
+        float px = panel.right - dp(44), py = carPhotoRect.centerY(), ps = dp(12);
+        cv.drawLine(px - ps, py, px + ps, py, stroke);
+        cv.drawLine(px, py - ps, px, py + ps, stroke);
+    }
+
+    // ---- Crisp custom vector icons drawn with Canvas ----
+    private void drawNavArrow(Canvas cv, float cx, float cy, float sz, int color) {
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.FILL);
+        path.reset();
+        path.moveTo(cx, cy - sz * 0.56f);
+        path.lineTo(cx + sz * 0.42f, cy + sz * 0.48f);
+        path.lineTo(cx, cy + sz * 0.24f);
+        path.lineTo(cx - sz * 0.42f, cy + sz * 0.48f);
+        path.close();
+        cv.drawPath(path, paint);
+    }
+
+    private void drawPrevIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.FILL);
+        float h = sz * 0.52f;
+        cv.drawRect(cx - sz * 0.46f, cy - h, cx - sz * 0.30f, cy + h, paint);
+        path.reset();
+        path.moveTo(cx - sz * 0.26f, cy);
+        path.lineTo(cx + sz * 0.46f, cy - h);
+        path.lineTo(cx + sz * 0.46f, cy + h);
+        path.close();
+        cv.drawPath(path, paint);
+    }
+
+    private void drawNextIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.FILL);
+        float h = sz * 0.52f;
+        cv.drawRect(cx + sz * 0.30f, cy - h, cx + sz * 0.46f, cy + h, paint);
+        path.reset();
+        path.moveTo(cx + sz * 0.26f, cy);
+        path.lineTo(cx - sz * 0.46f, cy - h);
+        path.lineTo(cx - sz * 0.46f, cy + h);
+        path.close();
+        cv.drawPath(path, paint);
+    }
+
+    private void drawPlayIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.FILL);
+        float h = sz * 0.54f;
+        path.reset();
+        path.moveTo(cx + sz * 0.44f, cy);
+        path.lineTo(cx - sz * 0.36f, cy - h);
+        path.lineTo(cx - sz * 0.36f, cy + h);
+        path.close();
+        cv.drawPath(path, paint);
+    }
+
+    private void drawPauseIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.FILL);
+        float h = sz * 0.52f, barW = sz * 0.26f, gap = sz * 0.14f;
+        cv.drawRoundRect(new RectF(cx - gap - barW, cy - h, cx - gap, cy + h), dp(2), dp(2), paint);
+        cv.drawRoundRect(new RectF(cx + gap, cy - h, cx + gap + barW, cy + h), dp(2), dp(2), paint);
+    }
+
+    private void drawSpeakerIcon(Canvas cv, float cx, float cy, float sz, int color, boolean muted) {
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.FILL);
+        path.reset();
+        path.moveTo(cx - sz * 0.45f, cy - sz * 0.18f);
+        path.lineTo(cx - sz * 0.18f, cy - sz * 0.18f);
+        path.lineTo(cx + sz * 0.08f, cy - sz * 0.42f);
+        path.lineTo(cx + sz * 0.08f, cy + sz * 0.42f);
+        path.lineTo(cx - sz * 0.18f, cy + sz * 0.18f);
+        path.lineTo(cx - sz * 0.45f, cy + sz * 0.18f);
+        path.close();
+        cv.drawPath(path, paint);
+
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.08f));
+        if (muted) {
+            float d = sz * 0.18f;
+            cv.drawLine(cx + sz * 0.20f, cy - d, cx + sz * 0.48f, cy + d, stroke);
+            cv.drawLine(cx + sz * 0.48f, cy - d, cx + sz * 0.20f, cy + d, stroke);
+        } else {
+            tmp.set(cx - sz * 0.06f, cy - sz * 0.22f, cx + sz * 0.28f, cy + sz * 0.22f);
+            cv.drawArc(tmp, -50, 100, false, stroke);
+            tmp.set(cx - sz * 0.12f, cy - sz * 0.38f, cx + sz * 0.46f, cy + sz * 0.38f);
+            cv.drawArc(tmp, -50, 100, false, stroke);
+        }
+    }
+
+    private void drawWeatherIcon(Canvas cv, int code, float cx, float cy, float sz, int accent) {
+        if (code == 0 || code < 0) {
+            drawSunIcon(cv, cx, cy, sz, accent);
+        } else if (code <= 3) {
+            drawCloudIcon(cv, cx, cy, sz, accent);
+        } else if (code == 45 || code == 48) {
+            stroke.setColor(accent);
+            stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.08f));
+            for (int i = -1; i <= 1; i++) {
+                float y = cy + i * sz * 0.20f;
+                cv.drawLine(cx - sz * 0.36f, y, cx + sz * 0.36f, y, stroke);
+            }
+        } else if (code >= 95) {
+            drawCloudIcon(cv, cx, cy - sz * 0.08f, sz * 0.88f, accent);
+            paint.setColor(accent);
+            path.reset();
+            path.moveTo(cx + sz * 0.02f, cy + sz * 0.06f);
+            path.lineTo(cx - sz * 0.14f, cy + sz * 0.26f);
+            path.lineTo(cx, cy + sz * 0.26f);
+            path.lineTo(cx - sz * 0.08f, cy + sz * 0.46f);
+            path.lineTo(cx + sz * 0.16f, cy + sz * 0.18f);
+            path.lineTo(cx + sz * 0.02f, cy + sz * 0.18f);
+            path.close();
+            cv.drawPath(path, paint);
+        } else {
+            drawCloudIcon(cv, cx, cy - sz * 0.08f, sz * 0.86f, accent);
+            stroke.setColor(accent);
+            stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.07f));
+            cv.drawLine(cx - sz * 0.18f, cy + sz * 0.24f, cx - sz * 0.24f, cy + sz * 0.40f, stroke);
+            cv.drawLine(cx + sz * 0.04f, cy + sz * 0.24f, cx - sz * 0.02f, cy + sz * 0.40f, stroke);
+            cv.drawLine(cx + sz * 0.24f, cy + sz * 0.24f, cx + sz * 0.18f, cy + sz * 0.40f, stroke);
+        }
+    }
+
+    private void drawCloudIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.08f));
+        path.reset();
+        path.moveTo(cx - sz * 0.28f, cy + sz * 0.18f);
+        path.lineTo(cx + sz * 0.26f, cy + sz * 0.18f);
+        path.quadTo(cx + sz * 0.42f, cy + sz * 0.16f, cx + sz * 0.36f, cy - sz * 0.02f);
+        path.quadTo(cx + sz * 0.28f, cy - sz * 0.14f, cx + sz * 0.16f, cy - sz * 0.10f);
+        path.quadTo(cx + sz * 0.08f, cy - sz * 0.30f, cx - sz * 0.12f, cy - sz * 0.22f);
+        path.quadTo(cx - sz * 0.26f, cy - sz * 0.16f, cx - sz * 0.26f, cy - sz * 0.02f);
+        path.quadTo(cx - sz * 0.42f, cy + sz * 0.02f, cx - sz * 0.28f, cy + sz * 0.18f);
+        path.close();
+        cv.drawPath(path, stroke);
+    }
+
+    private void drawSunIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.085f));
+        float r = sz * 0.22f;
+        cv.drawCircle(cx, cy, r, stroke);
+        for (int i = 0; i < 8; i++) {
+            double a = i * Math.PI / 4.0;
+            float x1 = cx + (float) Math.cos(a) * sz * 0.34f;
+            float y1 = cy + (float) Math.sin(a) * sz * 0.34f;
+            float x2 = cx + (float) Math.cos(a) * sz * 0.48f;
+            float y2 = cy + (float) Math.sin(a) * sz * 0.48f;
+            cv.drawLine(x1, y1, x2, y2, stroke);
+        }
+    }
+
+    private void drawMoonIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.085f));
+        float r = sz * 0.36f;
+        path.reset();
+        path.addArc(new RectF(cx - r, cy - r, cx + r, cy + r), 40, 260);
+        // Inner crescent curve returning cleanly to the top tip
+        path.quadTo(cx - r * 0.25f, cy - r * 0.05f,
+                cx + (float) Math.cos(Math.toRadians(40)) * r,
+                cy + (float) Math.sin(Math.toRadians(40)) * r);
+        path.close();
+        cv.drawPath(path, stroke);
+    }
+
+    private void drawClockIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.08f));
+        cv.drawCircle(cx, cy, sz * 0.42f, stroke);
+        cv.drawLine(cx, cy, cx, cy - sz * 0.24f, stroke);
+        cv.drawLine(cx, cy, cx + sz * 0.18f, cy + sz * 0.10f, stroke);
+    }
+
+    private void drawPumpIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.075f));
+        tmp.set(cx - sz * 0.34f, cy - sz * 0.36f, cx + sz * 0.14f, cy + sz * 0.38f);
+        cv.drawRoundRect(tmp, dp(2), dp(2), stroke);
+        tmp.set(cx - sz * 0.26f, cy - sz * 0.26f, cx + sz * 0.06f, cy - sz * 0.02f);
+        cv.drawRect(tmp, stroke);
+        cv.drawLine(cx - sz * 0.42f, cy + sz * 0.38f, cx + sz * 0.22f, cy + sz * 0.38f, stroke);
+        // Nozzle hose
+        path.reset();
+        path.moveTo(cx + sz * 0.14f, cy - sz * 0.18f);
+        path.lineTo(cx + sz * 0.34f, cy - sz * 0.18f);
+        path.lineTo(cx + sz * 0.34f, cy + sz * 0.22f);
+        path.quadTo(cx + sz * 0.34f, cy + sz * 0.30f, cx + sz * 0.24f, cy + sz * 0.30f);
+        cv.drawPath(path, stroke);
+    }
+
+    private void drawParkIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.08f));
+        tmp.set(cx - sz * 0.38f, cy - sz * 0.38f, cx + sz * 0.38f, cy + sz * 0.38f);
+        cv.drawRoundRect(tmp, dp(5), dp(5), stroke);
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTypeface(boldFace);
+        text.setTextSize(sz * 0.56f);
+        text.setColor(color);
+        cv.drawText("P", cx, cy + sz * 0.20f, text);
+    }
+
+    private void drawVideoIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.085f));
+        tmp.set(cx - sz * 0.42f, cy - sz * 0.30f, cx + sz * 0.42f, cy + sz * 0.30f);
+        cv.drawRoundRect(tmp, dp(4), dp(4), stroke);
+        paint.setColor(color);
+        path.reset();
+        path.moveTo(cx + sz * 0.16f, cy);
+        path.lineTo(cx - sz * 0.12f, cy - sz * 0.16f);
+        path.lineTo(cx - sz * 0.12f, cy + sz * 0.16f);
+        path.close();
+        cv.drawPath(path, paint);
+    }
+
+    private void drawMusicIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.085f));
+        cv.drawLine(cx - sz * 0.12f, cy + sz * 0.22f, cx - sz * 0.12f, cy - sz * 0.32f, stroke);
+        cv.drawLine(cx + sz * 0.30f, cy + sz * 0.14f, cx + sz * 0.30f, cy - sz * 0.38f, stroke);
+        cv.drawLine(cx - sz * 0.12f, cy - sz * 0.32f, cx + sz * 0.30f, cy - sz * 0.38f, stroke);
+        cv.drawCircle(cx - sz * 0.22f, cy + sz * 0.24f, sz * 0.12f, stroke);
+        cv.drawCircle(cx + sz * 0.20f, cy + sz * 0.16f, sz * 0.12f, stroke);
+    }
+
+    private void drawRadioIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.085f));
+        tmp.set(cx - sz * 0.42f, cy - sz * 0.16f, cx + sz * 0.42f, cy + sz * 0.36f);
+        cv.drawRoundRect(tmp, dp(4), dp(4), stroke);
+        cv.drawLine(cx - sz * 0.26f, cy - sz * 0.16f, cx + sz * 0.24f, cy - sz * 0.38f, stroke);
+        cv.drawCircle(cx + sz * 0.18f, cy + sz * 0.10f, sz * 0.12f, stroke);
+        cv.drawLine(cx - sz * 0.28f, cy + sz * 0.04f, cx - sz * 0.06f, cy + sz * 0.04f, stroke);
+        cv.drawLine(cx - sz * 0.28f, cy + sz * 0.18f, cx - sz * 0.06f, cy + sz * 0.18f, stroke);
+    }
+
+    private void drawBluetoothIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.085f));
+        path.reset();
+        path.moveTo(cx - sz * 0.24f, cy - sz * 0.20f);
+        path.lineTo(cx + sz * 0.24f, cy + sz * 0.20f);
+        path.lineTo(cx, cy + sz * 0.42f);
+        path.lineTo(cx, cy - sz * 0.42f);
+        path.lineTo(cx + sz * 0.24f, cy - sz * 0.20f);
+        path.lineTo(cx - sz * 0.24f, cy + sz * 0.20f);
+        cv.drawPath(path, stroke);
+    }
+
+    private void drawAppsGridIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2f), sz * 0.085f));
+        float b = sz * 0.30f, g = sz * 0.10f;
+        cv.drawRoundRect(new RectF(cx - g - b, cy - g - b, cx - g, cy - g), dp(2), dp(2), stroke);
+        cv.drawRoundRect(new RectF(cx + g, cy - g - b, cx + g + b, cy - g), dp(2), dp(2), stroke);
+        cv.drawRoundRect(new RectF(cx - g - b, cy + g, cx - g, cy + g + b), dp(2), dp(2), stroke);
+        cv.drawRoundRect(new RectF(cx + g, cy + g, cx + g + b, cy + g + b), dp(2), dp(2), stroke);
+    }
+
+    private void drawCloseIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(2.5f), sz * 0.10f));
+        float r = sz * 0.4f;
+        cv.drawLine(cx - r, cy - r, cx + r, cy + r, stroke);
+        cv.drawLine(cx + r, cy - r, cx - r, cy + r, stroke);
+    }
+
+    private void drawRound(Canvas cv, RectF r, float rad, int fill) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(fill);
+        cv.drawRoundRect(r, rad, rad, paint);
+    }
+
+    private void drawRoundTop(Canvas cv, RectF r, float rad, int fill) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(fill);
+        float[] radii = {rad, rad, rad, rad, 0, 0, 0, 0};
+        path.reset(); path.addRoundRect(r, radii, Path.Direction.CW);
+        cv.drawPath(path, paint);
+    }
+
+    private void drawRoundBottom(Canvas cv, RectF r, float rad, int fill) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(fill);
+        float[] radii = {0, 0, 0, 0, rad, rad, rad, rad};
+        path.reset(); path.addRoundRect(r, radii, Path.Direction.CW);
+        cv.drawPath(path, paint);
+    }
+
+    private void drawRoundBottomLeft(Canvas cv, RectF r, float rad, int fill) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(fill);
+        float[] radii = {0, 0, 0, 0, 0, 0, rad, rad};
+        path.reset(); path.addRoundRect(r, radii, Path.Direction.CW);
+        cv.drawPath(path, paint);
+    }
+
+    private void drawRoundBottomRight(Canvas cv, RectF r, float rad, int fill) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(fill);
+        float[] radii = {0, 0, 0, 0, rad, rad, 0, 0};
+        path.reset(); path.addRoundRect(r, radii, Path.Direction.CW);
+        cv.drawPath(path, paint);
+    }
+
+    private int aqiColor(int aqi) {
+        if (aqi < 0) return col(0xFF9E9D96, 0xFF3E3634);
+        if (aqi <= 50) return 0xFF7CB342;
+        if (aqi <= 100) return 0xFF9CCC65;
+        if (aqi <= 150) return 0xFFFFB300;
+        if (aqi <= 200) return 0xFFF4511E;
+        return 0xFFC62828;
+    }
+
+    private static String aqiLabel(int aqi) {
+        if (aqi < 0) return "AQI unavailable";
+        if (aqi <= 50) return "AQI good";
+        if (aqi <= 100) return "AQI moderate";
+        if (aqi <= 150) return "AQI sensitive";
+        if (aqi <= 200) return "AQI unhealthy";
+        return "AQI hazardous";
+    }
+
+    private static String formatElapsed(long ms) {
+        long mins = Math.max(0, ms / 60000);
+        if (mins < 60) return mins + " min parked";
+        return (mins / 60) + "h " + (mins % 60) + "m parked";
+    }
+
+    private void drawEllipsis(Canvas cv, String s, float x, float y, float maxW) {
+        if (s == null || s.isEmpty() || maxW <= 4) return;
+        if (text.measureText(s) <= maxW) { cv.drawText(s, x, y, text); return; }
+        float lim = maxW - text.measureText("…");
+        int len = text.breakText(s, true, Math.max(0, lim), null);
+        cv.drawText(s.substring(0, len) + "…", x, y, text);
+    }
+
+    private void drawEllipsisCentered(Canvas cv, String s, float cx, float y, float maxW) {
+        if (s == null || s.isEmpty() || maxW <= 4) return;
+        text.setTextAlign(Paint.Align.CENTER);
+        if (text.measureText(s) <= maxW) { cv.drawText(s, cx, y, text); return; }
+        float lim = maxW - text.measureText("…");
+        int len = text.breakText(s, true, Math.max(0, lim), null);
+        cv.drawText(s.substring(0, len) + "…", cx, y, text);
+    }
+
+    // ---- Touch handling ----
+    private int hitTest(float x, float y) {
+        if (carPickerOpen) {
+            if (carCloseRect.contains(x, y)) return HIT_CAR_CLOSE;
+            for (int i = 0; i < 4; i++) if (carShapeRects[i].contains(x, y)) return HIT_CAR_SHAPE_BASE + i;
+            for (int i = 0; i < 8; i++) if (carColorRects[i].contains(x, y)) return HIT_CAR_COLOR_BASE + i;
+            if (carPhotoRect.contains(x, y)) return HIT_CAR_PHOTO;
+            return -1;
+        }
+        if (drawerOpen) {
+            for (int i = 0; i < 5; i++) if (drawerBtns[i].contains(x, y)) return HIT_DRAWER_CAR + i;
+            for (RectF r : drawerAppRects) if (r.contains(x, y)) return HIT_DRAWER_APP;
+            return -1;
+        }
+        if (gaugeRect.contains(x, y)) return HIT_GAUGE;
+        if (mapTopRect.contains(x, y)) return HIT_MAP;
+        if (workRect.contains(x, y)) return HIT_WORK;
+        if (homeRect.contains(x, y)) return HIT_HOME;
+        if (wxCardRect.contains(x, y)) return HIT_AQI_WX;
+        if (utilTopRect.contains(x, y)) return HIT_UTIL_TOP;
+        if (utilBotRect.contains(x, y)) return HIT_UTIL_BOT;
+        if (mediaCardRect.contains(x, y)) {
+            if (mediaVideoBtnRect.contains(x, y)) return HIT_MEDIA_VIDEO;
+            for (int i = 0; i < 3; i++) if (mediaBtnRects[i].contains(x, y)) return HIT_MEDIA_PREV + i;
+            return HIT_MEDIA_CARD;
+        }
+        if (muteRect.contains(x, y)) return HIT_MUTE;
+        for (int i = 0; i < QUICK_COUNT; i++) if (iconRects[i].contains(x, y)) return HIT_ICON_BASE + i;
+        return -1;
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent ev) {
+        float x = ev.getX(), y = ev.getY();
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                touchX = x; downY = y; scrolling = false;
+                pressed = hitTest(x, y);
+                boolean canLong = pressed == HIT_GAUGE
+                        || pressed == HIT_MAP
+                        || pressed == HIT_MEDIA_CARD
+                        || (pressed >= HIT_ICON_BASE && pressed < HIT_ICON_BASE + 4)
+                        || pressed == HIT_DRAWER_APP;
+                longPressTarget = canLong ? pressed : -1;
+                handler.removeCallbacks(longPress);
+                if (canLong) handler.postDelayed(longPress, 550);
+                invalidate();
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (drawerOpen && !carPickerOpen && Math.abs(y - downY) > dp(10)) {
+                    int delta = (int) ((downY - y) / (drawerRowH + dp(8)));
+                    if (delta != 0) {
+                        int maxScroll = drawerApps == null ? 0
+                                : Math.max(0, (int) Math.ceil(drawerApps.size() / (float) drawerCols) - 3);
+                        drawerScroll = Math.max(0, Math.min(maxScroll, drawerScroll + delta));
+                        downY = y;
+                        scrolling = true;
+                        handler.removeCallbacks(longPress);
+                        pressed = -1;
+                        invalidate();
+                    }
+                } else if (Math.abs(x - touchX) > dp(14) || Math.abs(y - downY) > dp(14)) {
+                    handler.removeCallbacks(longPress);
+                    pressed = -1;
+                    invalidate();
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                handler.removeCallbacks(longPress);
+                int target = ev.getActionMasked() == MotionEvent.ACTION_CANCEL ? -1 : hitTest(x, y);
+                boolean ok = target >= 0 && target == pressed && !scrolling;
+                pressed = -1;
+                longPressTarget = -1;
+                if (ok) activate(target, x, y);
+                invalidate();
+                return true;
+        }
+        return true;
+    }
+
+    private void activate(int t, float x, float y) {
+        if (t >= HIT_CAR_SHAPE_BASE && t < HIT_CAR_SHAPE_BASE + 4) {
+            Prefs.setStr(c, Prefs.CAR_SHAPE, SHAPE_KEYS[t - HIT_CAR_SHAPE_BASE]);
+            return;
+        }
+        if (t >= HIT_CAR_COLOR_BASE && t < HIT_CAR_COLOR_BASE + 8) {
+            Prefs.setInt(c, Prefs.CAR_COLOR, CarArt.COLORS[t - HIT_CAR_COLOR_BASE]);
+            return;
+        }
+        switch (t) {
+            case HIT_GAUGE:
+                if (gauge.inIntro()) gauge.skipIntro();
+                else { carPickerOpen = true; actions.onOverlayVisibilityChanged(); }
+                break;
+            case HIT_MAP:
+                actions.openInCardMap(null);
+                break;
+            case HIT_WORK: {
+                String wk = Prefs.str(c, Prefs.WORK_GEO, "").trim();
+                if (!wk.isEmpty()) actions.openInCardMap(wk); else showGeoPrompt(Prefs.WORK_GEO, "Work address");
+                break;
+            }
+            case HIT_HOME: {
+                String hm = Prefs.str(c, Prefs.HOME_GEO, "").trim();
+                if (!hm.isEmpty()) actions.openInCardMap(hm); else showGeoPrompt(Prefs.HOME_GEO, "Home address");
+                break;
+            }
+            case HIT_AQI_WX:
+                maybeFetchWeather(true);
+                Toast.makeText(c, wx.text.isEmpty() ? "Waiting for GPS/weather..." : wx.text + " " + wx.temp,
+                        Toast.LENGTH_SHORT).show();
+                break;
+            case HIT_UTIL_TOP:
+                if (trip.speedKmh() > 2f) launchSearch("petrol station");
+                else toggleParkingTimer();
+                break;
+            case HIT_UTIL_BOT:
+                if (trip.speedKmh() > 2f) launchSearch("parking");
+                else launchSearch("petrol station");
+                break;
+            case HIT_MEDIA_PREV: media.prev(); break;
+            case HIT_MEDIA_PLAY: media.playPause(); break;
+            case HIT_MEDIA_NEXT: media.next(); break;
+            case HIT_MEDIA_VIDEO:
+                actions.openInCardVideo();
+                break;
+            case HIT_MEDIA_CARD: {
+                // Single-tap plays/pauses in place so YouTube stays in PiP instead of jumping full screen.
+                // Long-press the card to open the media app full screen.
+                if (media.title() != null || media.isPlaying()) media.playPause();
+                else if (!media.hasPermission()) actions.openSettings();
+                else actions.openInCardVideo();
+                break;
+            }
+            case HIT_MUTE: actions.toggleMute(); break;
+            case HIT_ICON_BASE:
+                // Open generic in-card media chooser unless the user explicitly pinned another app here
+                if (Prefs.str(c, Prefs.BUTTON + 0, "").isEmpty()) actions.openInCardVideo();
+                else launchQuickSlot(0, "video", Apps.CARPLAY);
+                break;
+            case HIT_ICON_BASE + 1: launchQuickSlot(1, null, Apps.MUSIC); break;
+            case HIT_ICON_BASE + 2: launchQuickSlot(2, null, Apps.RADIO); break;
+            case HIT_ICON_BASE + 3: launchQuickSlot(3, null, Apps.BLUETOOTH); break;
+            case HIT_ICON_BASE + 4: toggleTheme(); break;
+            case HIT_ICON_BASE + 5: drawerOpen = true; actions.onOverlayVisibilityChanged(); break;
+            case HIT_DRAWER_CAR:    drawerOpen = false; carPickerOpen = true; actions.onOverlayVisibilityChanged(); break;
+            case HIT_DRAWER_ENGINE: closeDrawer(); actions.openEngine(); break;
+            case HIT_DRAWER_SETTINGS: closeDrawer(); actions.openSettings(); break;
+            case HIT_DRAWER_HOME:   closeDrawer(); actions.stockHome(); break;
+            case HIT_DRAWER_CLOSE:  closeDrawer(); break;
+            case HIT_DRAWER_APP:    launchDrawerApp(x, y); break;
+            case HIT_CAR_CLOSE:     carPickerOpen = false; actions.onOverlayVisibilityChanged(); break;
+            case HIT_CAR_PHOTO:     carPickerOpen = false; actions.onOverlayVisibilityChanged(); actions.openSettings(); break;
+        }
+    }
+
+    private void launchQuickSlot(int btnSlot, String keyword, int tileFallback) {
+        Intent bi = Shortcuts.button(c, btnSlot);
+        if (bi != null) { actions.launch(bi); return; }
+        if (keyword != null) {
+            for (Apps.AppItem a : Apps.launchableApps(c)) {
+                String p = a.pkg.toLowerCase(Locale.US), l = a.label.toLowerCase(Locale.US);
+                if (p.contains(keyword) || l.contains(keyword) || p.contains("youtube") || p.contains("newpipe")) {
+                    Apps.Resolved r = Apps.fromComponent(c, a.pkg, a.activity);
+                    if (r != null) { actions.launch(r.intent); return; }
+                }
+            }
+        }
+        Apps.Resolved r = tiles[tileFallback];
+        if (r != null) actions.launch(r.intent);
+        else actions.pickButton(btnSlot);
+    }
+
+    private void toggleParkingTimer() {
+        long start = Prefs.lng(c, Prefs.PARKING_START, 0);
+        if (start > 0) {
+            Prefs.setLng(c, Prefs.PARKING_START, 0);
+            Toast.makeText(c, "Parking timer stopped", Toast.LENGTH_SHORT).show();
+        } else {
+            Prefs.setLng(c, Prefs.PARKING_START, System.currentTimeMillis());
+            Toast.makeText(c, "Parking timer started", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void launchSearch(String query) {
+        actions.openInCardMap("search:" + query);
+    }
+
+    private void showGeoPrompt(final String key, final String title) {
+        final EditText et = new EditText(c);
+        et.setHint("Address or geo:0,0?q=...");
+        et.setText(Prefs.str(c, key, ""));
+        new AlertDialog.Builder(c).setTitle(title).setView(et)
+                .setPositiveButton("Save", (d, w) -> Prefs.setStr(c, key, et.getText().toString()))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void toggleHiddenApp(float x, float y) {
+        int base = Math.max(0, drawerScroll) * drawerCols;
+        for (int i = 0; i < drawerAppRects.size(); i++) {
+            if (drawerAppRects.get(i).contains(x, y)) {
+                int idx = base + i;
+                if (drawerApps != null && idx < drawerApps.size()) {
+                    Shortcuts.toggleHidden(c, drawerApps.get(idx).id());
+                    invalidate();
+                }
+                return;
+            }
+        }
+    }
+
+    private void launchDrawerApp(float x, float y) {
+        int base = Math.max(0, drawerScroll) * drawerCols;
+        for (int i = 0; i < drawerAppRects.size(); i++) {
+            if (drawerAppRects.get(i).contains(x, y)) {
+                int idx = base + i;
+                if (drawerApps != null && idx < drawerApps.size()) {
+                    Apps.AppItem a = drawerApps.get(idx);
+                    Apps.Resolved r = Apps.fromComponent(c, a.pkg, a.activity);
+                    closeDrawer();
+                    if (r != null) actions.launch(r.intent);
+                }
+                return;
+            }
+        }
+    }
+
+    private void showQuickMenu() {
+        PopupMenu menu = new PopupMenu(c, this);
+        menu.getMenu().add("Your car (shape & colour)");
+        menu.getMenu().add("Engine data (OBD-II)");
+        menu.getMenu().add("Switch to " + (night ? "Light" : "Dark") + " mode");
+        menu.getMenu().add("Reset trip computer");
+        menu.getMenu().add("Settings");
+        menu.getMenu().add("Stock home");
+        menu.setOnMenuItemClickListener(item -> {
+            String s = item.getTitle().toString();
+            if (s.startsWith("Your car")) { carPickerOpen = true; actions.onOverlayVisibilityChanged(); invalidate(); }
+            else if (s.startsWith("Engine")) actions.openEngine();
+            else if (s.startsWith("Switch")) toggleTheme();
+            else if (s.startsWith("Reset")) { trip.reset(); invalidate(); }
+            else if (s.startsWith("Stock")) actions.stockHome();
+            else actions.openSettings();
+            return true;
+        });
+        menu.show();
+    }
+}

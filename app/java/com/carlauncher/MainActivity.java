@@ -56,6 +56,15 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private TextView mapFullBtn;
     private boolean mapOpen;
     private boolean mapFullscreen;
+    private NavVoice navVoice;
+    private final Runnable navVoiceTick = new Runnable() {
+        @Override public void run() {
+            if (mapOpen && navVoice != null && trip != null && trip.hasCoords()) {
+                navVoice.onGps(trip.latitude(), trip.longitude());
+                uiHandler.postDelayed(this, 1500);
+            }
+        }
+    };
     private long lastMapNavHandoff;
     private long lastMapUserTap;
     private String lastMapNavKey = "";
@@ -166,8 +175,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override protected void onDestroy() {
         uiHandler.removeCallbacks(videoBoundsSync);
+        uiHandler.removeCallbacks(navVoiceTick);
         closeInCardVideo();
         closeInCardMap();
+        if (navVoice != null) { navVoice.release(); navVoice = null; }
         view.onDestroy();
         media.close();
         super.onDestroy();
@@ -700,6 +711,34 @@ public final class MainActivity extends android.app.Activity implements HomeView
         applyScaledWebLayout(videoWeb, cardW, cardH, fullscreen);
     }
 
+    /**
+     * Keep the map WebView at full display resolution whenever it is in fullscreen or showing
+     * the clean route-only card, changing only its View scale to fit the card. Chromium never
+     * resizes between those two states, so toggling fullscreen does not blank or re-buffer tiles.
+     */
+    private void applyMapWebLayout(int cardW, int cardH, boolean fullscreen, boolean routeCard) {
+        if (mapWeb == null) return;
+        int fullW = Math.max(1, root.getWidth());
+        int fullH = Math.max(1, root.getHeight());
+        mapWeb.setPivotX(0f);
+        mapWeb.setPivotY(0f);
+        FrameLayout.LayoutParams wlp = (FrameLayout.LayoutParams) mapWeb.getLayoutParams();
+        wlp.gravity = Gravity.TOP | Gravity.START;
+        if (fullscreen || routeCard) {
+            if (wlp.width != fullW || wlp.height != fullH) {
+                wlp.width = fullW;
+                wlp.height = fullH;
+                mapWeb.setLayoutParams(wlp);
+            }
+            float sx = fullscreen ? 1f : cardW / (float) fullW;
+            float sy = fullscreen ? 1f : cardH / (float) fullH;
+            if (mapWeb.getScaleX() != sx) mapWeb.setScaleX(sx);
+            if (mapWeb.getScaleY() != sy) mapWeb.setScaleY(sy);
+        } else {
+            applyScaledWebLayout(mapWeb, cardW, cardH, false);
+        }
+    }
+
     private void syncVideoOverlay() {
         if (!videoOpen || videoHost == null) return;
         if (view.isOverlayOpen() || trip.speedKmh() > 2f) {
@@ -910,10 +949,17 @@ public final class MainActivity extends android.app.Activity implements HomeView
         });
         mapHost.setClipToOutline(true);
 
+        if (navVoice == null) navVoice = new NavVoice(this);
         mapWeb = new WebView(this);
         mapWeb.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface public void onTap() {
                 lastMapUserTap = System.currentTimeMillis();
+            }
+            @android.webkit.JavascriptInterface public void onRoute(String summary, String dest, String url) {
+                if (navVoice != null) navVoice.onRoute(summary, dest, url);
+            }
+            @android.webkit.JavascriptInterface public void onRouteEnd() {
+                if (navVoice != null) navVoice.stop();
             }
         }, "carTap");
         mapWeb.setBackgroundColor(0xFFE5E3DF);
@@ -926,7 +972,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         ws.setSupportMultipleWindows(true);
         ws.setJavaScriptCanOpenWindowsAutomatically(true);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-        if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(false);
+        if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(true);
         mapWeb.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onCreateWindow(WebView view, boolean isDialog,
                                                      boolean isUserGesture, android.os.Message resultMsg) {
@@ -952,11 +998,13 @@ public final class MainActivity extends android.app.Activity implements HomeView
             }
             @Override public void onPageFinished(WebView v, String u) {
                 applyMapCardCss();
+                syncMapOverlay();
                 uiHandler.postDelayed(() -> applyMapCardCss(), 1000);
                 uiHandler.postDelayed(() -> applyMapCardCss(), 2500);
             }
             @Override public void doUpdateVisitedHistory(WebView v, String u, boolean isReload) {
                 applyMapCardCss();
+                syncMapOverlay();
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
                 if (req.isForMainFrame()) {
@@ -1013,17 +1061,29 @@ public final class MainActivity extends android.app.Activity implements HomeView
         showMapControlsTemporarily();
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.postDelayed(videoBoundsSync, 1500);
+        uiHandler.removeCallbacks(navVoiceTick);
+        uiHandler.post(navVoiceTick);
         view.invalidate();
     }
 
     private void applyMapCardCss() {
         if (mapWeb == null) return;
+        // Route-only mode is a single class on <html>; Google's own inline styles are never
+        // overwritten, so fullscreen toggles never leave the map canvas blank or mis-sized.
         mapWeb.evaluateJavascript(
                 "(function(){var fullscreen=" + (mapFullscreen ? "true" : "false") + ";"
                 + "var id='cl-map-css';var s=document.getElementById(id);"
                 + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
                 + "var css='*{-webkit-tap-highlight-color:transparent!important;outline:none!important}"
-                + "html,body{margin:0!important;padding:0!important;overflow:hidden!important}';"
+                + "html,body{margin:0!important;padding:0!important;overflow:hidden!important}"
+                + "html.cl-route-only body>*:not(#app):not(script):not(style){display:none!important}"
+                + "html.cl-route-only #app{top:0!important;left:0!important;width:100%!important;height:100%!important}"
+                + "html.cl-route-only #app>*{display:none!important}"
+                + "html.cl-route-only #app>.cl-map-anc{display:block!important;position:absolute!important;"
+                + "top:0!important;left:0!important;width:100%!important;height:100%!important;"
+                + "max-width:none!important;max-height:none!important;transform:none!important}"
+                + "html.cl-route-only [data-test-id=moc]{width:100%!important;height:100%!important;"
+                + "max-width:none!important;max-height:none!important;transform:none!important}';"
                 + "if(s.textContent!==css)s.textContent=css;"
                 + "var btns=document.querySelectorAll('a,button,[role=\"button\"]');"
                 + "for(var i=0;i<btns.length;i++){"
@@ -1037,31 +1097,36 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "var f=function(e){if(e.isTrusted){try{carTap.onTap();}catch(err){}}};"
                 + "document.addEventListener('touchend',f,true);"
                 + "document.addEventListener('click',f,true);}"
-                // Directions / Start active: show only the map and its route path in the card,
-                // with every Google Maps panel, search bar and button hidden (PiP-style, in-card).
+                + "var root=document.documentElement;"
                 + "var route=!fullscreen&&location.pathname.indexOf('/maps/dir/')>=0;"
-                + "var app=document.getElementById('app');"
+                + "var anc=document.querySelector('.cl-map-anc');"
+                + "if(route){"
                 + "var moc=document.querySelector('[data-test-id=moc]');"
-                + "var anc=null;"
-                + "if(moc&&app){anc=moc;while(anc.parentElement&&anc.parentElement!==app)anc=anc.parentElement;}"
-                + "if(window.__clRouteHide){var prev=window.__clRouteHide;"
-                + "for(var j=0;j<prev.length;j++){var p=prev[j];"
-                + "p.style.removeProperty('display');p.style.removeProperty('transform');"
-                + "p.style.removeProperty('max-height');p.style.removeProperty('height');"
-                + "p.style.removeProperty('top');}window.__clRouteHide=null;}"
-                + "if(route&&anc){var hidden=[];"
-                + "for(var k=0;k<app.children.length;k++){"
-                + "if(app.children[k]!==anc){app.children[k].style.setProperty('display','none','important');"
-                + "hidden.push(app.children[k]);}}"
-                + "for(var b=0;b<document.body.children.length;b++){var bc=document.body.children[b];"
-                + "if(bc!==app&&bc.tagName!=='SCRIPT'&&bc.tagName!=='STYLE'){"
-                + "bc.style.setProperty('display','none','important');hidden.push(bc);}}"
-                + "anc.style.setProperty('max-height','none','important');"
-                + "anc.style.setProperty('height','100%','important');"
-                + "anc.style.setProperty('transform','none','important');"
-                + "var dy=-anc.getBoundingClientRect().top;"
-                + "anc.style.setProperty('transform','translateY('+Math.round(dy)+'px)','important');"
-                + "hidden.push(anc);window.__clRouteHide=hidden;}"
+                + "var app=document.getElementById('app');"
+                + "if(moc&&app){"
+                + "if(!anc){anc=moc;while(anc.parentElement&&anc.parentElement!==app)anc=anc.parentElement;"
+                + "anc.classList.add('cl-map-anc');}"
+                + "if(!root.classList.contains('cl-route-only')){"
+                + "root.classList.add('cl-route-only');"
+                + "try{window.dispatchEvent(new Event('resize'));}catch(e){}"
+                + "setTimeout(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}},250);}"
+                + "}}else{"
+                + "root.classList.remove('cl-route-only');"
+                + "if(anc)anc.classList.remove('cl-map-anc');}"
+                // Announce destination + ETA and start in-card voice guidance when a route loads.
+                + "var dest='',dm=(document.title||'').match(/Get directions[^]*?\\bto\\s+(.+?)\\s+-\\s+Google Maps/);"
+                + "if(dm)dest=dm[1];"
+                + "else{var di=document.querySelector('input[aria-label*=destination],input[placeholder*=destination]');"
+                + "if(di)dest=di.value||'';}"
+                + "var summary='',els2=document.querySelectorAll('div,span');"
+                + "for(var q=0;q<els2.length&&!summary;q++){"
+                + "if(els2[q].children.length>3)continue;"
+                + "var tx2=(els2[q].innerText||'').trim(),sm=tx2.match(/^\\d+(?:\\s*h\\s*\\d+\\s*min|\\s*min)\\s*\\(\\d+(?:\\.\\d+)?\\s*(?:mi(?:les)?|km)\\)[\\s\\S]*Via\\s+.+$/i);"
+                + "if(sm)summary=sm[0].split(/Start/)[0].replace(/\\s+/g,' ');}"
+                + "var navKey=(location.pathname.indexOf('/maps/dir/')>=0&&summary)?(dest+'|'+summary):'';"
+                + "if(navKey&&navKey!==window.__clNavKey){window.__clNavKey=navKey;"
+                + "carTap.onRoute(summary,dest,location.href);}"
+                + "else if(!navKey&&window.__clNavKey){window.__clNavKey='';try{carTap.onRouteEnd();}catch(e){}}"
                 + "}})();", null);
     }
 
@@ -1094,22 +1159,32 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (mapCloseBtn != null) mapCloseBtn.bringToFront();
         if (mapFullBtn != null) mapFullBtn.bringToFront();
         uiHandler.postDelayed(() -> {
-            if (mapWeb != null && mapOpen) {
-                mapWeb.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
-                applyMapCardCss();
-                uiHandler.postDelayed(() -> applyMapCardCss(), 600);
-            }
-        }, 150);
+            if (mapWeb == null || !mapOpen) return;
+            applyMapCardCss();
+            // Force Chromium/Maps to recompute its canvas for the new WebView size so
+            // fullscreen never shows a stale, blank or half-sized map surface.
+            mapWeb.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
+        }, 180);
+        uiHandler.postDelayed(() -> {
+            if (mapWeb == null || !mapOpen) return;
+            mapWeb.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
+        }, 600);
     }
 
     private void syncMapOverlay() {
         if (!mapOpen || mapHost == null) return;
         if (view.isOverlayOpen()) {
-            mapHost.setVisibility(View.GONE);
+            if (mapHost.getVisibility() != View.GONE) {
+                mapHost.setVisibility(View.GONE);
+                if (mapWeb != null) mapWeb.onPause();
+            }
             return;
         }
         if (mapFullscreen) {
-            mapHost.setVisibility(View.VISIBLE);
+            if (mapHost.getVisibility() != View.VISIBLE) {
+                mapHost.setVisibility(View.VISIBLE);
+                if (mapWeb != null) mapWeb.onResume();
+            }
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mapHost.getLayoutParams();
             int w = root.getWidth(), h = root.getHeight();
             if (w > 20 && h > 20 && (lp.leftMargin != 0 || lp.topMargin != 0 || lp.width != w || lp.height != h)) {
@@ -1119,7 +1194,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 lp.height = h;
                 mapHost.setLayoutParams(lp);
             }
-            applyScaledWebLayout(mapWeb, w, h, true);
+            applyMapWebLayout(w, h, true, false);
             return;
         }
         RectF r = view.mapCardBounds();
@@ -1137,7 +1212,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
             lp.height = h;
             mapHost.setLayoutParams(lp);
         }
-        applyScaledWebLayout(mapWeb, w, h, false);
+        String url = mapWeb == null ? null : mapWeb.getUrl();
+        boolean routeCard = url != null && url.contains("/maps/dir/");
+        applyMapWebLayout(w, h, false, routeCard);
     }
 
     private void closeInCardMap() {
@@ -1146,12 +1223,13 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapCloseBtn = null;
         mapFullBtn = null;
         uiHandler.removeCallbacks(hideMapControls);
+        uiHandler.removeCallbacks(navVoiceTick);
+        if (navVoice != null) navVoice.stop();
         if (!videoOpen) uiHandler.removeCallbacks(videoBoundsSync);
         if (mapWeb != null) {
             try {
-                mapWeb.loadUrl("about:blank");
+                // Keep Chromium's disk cache so reopening the card does not re-buffer every tile.
                 mapWeb.stopLoading();
-                mapWeb.clearCache(false);
                 mapWeb.onPause();
                 mapWeb.destroy();
             } catch (Throwable ignored) {}

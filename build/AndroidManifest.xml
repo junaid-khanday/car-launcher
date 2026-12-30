@@ -8,6 +8,8 @@
 
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- OFFLINE_BUILD removes this line; weather/air quality/updates are the only network features -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Optional: GPS trip continues while Maps / music is in front -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />

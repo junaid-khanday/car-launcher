@@ -13,6 +13,7 @@ D:\car-launcher\app\java\com\carlauncher\HomeView.java
 D:\car-launcher\app\java\com\carlauncher\MainActivity.java
 D:\car-launcher\app\java\com\carlauncher\MediaHub.java
 D:\car-launcher\app\java\com\carlauncher\MediaListenerService.java
+D:\car-launcher\app\java\com\carlauncher\NavVoice.java
 D:\car-launcher\app\java\com\carlauncher\ObdClient.java
 D:\car-launcher\app\java\com\carlauncher\Prefs.java
 D:\car-launcher\app\java\com\carlauncher\SettingsActivity.java

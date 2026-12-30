@@ -56,6 +56,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private TextView mapFullBtn;
     private boolean mapOpen;
     private boolean mapFullscreen;
+    private long lastMapNavHandoff;
+    private long lastMapUserTap;
+    private String lastMapNavKey = "";
     private final Runnable hideMapControls = new Runnable() {
         @Override public void run() { setMapControlsVisible(false); }
     };
@@ -813,6 +816,75 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapWeb.loadUrl(url);
     }
 
+    /**
+     * Google Maps web/PWA tries to hand Directions/Start off to the native app via intent://,
+     * google.navigation: or geo: URLs. Keep every tap inside the card WebView (like the video
+     * card) so directions/navigation info stays on the card and never leaves a PiP map behind.
+     * Automatic app-handoff prompts are ignored; only a recent trusted tap navigates in-card.
+     */
+    private boolean handleMapSchemeUrl(WebView v, String u, boolean userGesture) {
+        if (u == null || u.startsWith("http://") || u.startsWith("https://")) return false;
+        String fallback = null;
+        try {
+            if (u.startsWith("intent:")) {
+                Intent parsed = Intent.parseUri(u, Intent.URI_INTENT_SCHEME);
+                fallback = parsed.getStringExtra("S.browser_fallback_url");
+                // Dynamic-link intents (maps.app.goo.gl/?link=https://www.google.com/maps/dir/...)
+                // carry the directions URL in the intent's data URI, not as an extra.
+                String data = parsed.getData() != null ? parsed.getData().toString() : null;
+                String link = parsed.getStringExtra("link");
+                if (link == null && data != null) {
+                    link = android.net.Uri.parse(data).getQueryParameter("link");
+                    if (link == null) link = data;
+                }
+                if (link != null && link.startsWith("http")
+                        && (fallback == null || !fallback.contains("/maps/dir/"))) fallback = link;
+            } else if (u.startsWith("google.navigation:")) {
+                String rest = u.substring("google.navigation:".length());
+                int qi = rest.indexOf("q=");
+                String dest = qi >= 0 ? rest.substring(qi + 2) : rest;
+                int amp = dest.indexOf('&');
+                if (amp >= 0) dest = dest.substring(0, amp);
+                dest = android.net.Uri.decode(dest.replace('+', ' '));
+                fallback = "https://www.google.com/maps/dir/?api=1&destination="
+                        + android.net.Uri.encode(dest) + "&force=pwa";
+            } else if (u.startsWith("geo:")) {
+                String rest = u.substring(4);
+                int qi = rest.indexOf("q=");
+                String q = qi >= 0 ? rest.substring(qi + 2) : rest;
+                int amp = q.indexOf('&');
+                if (amp >= 0) q = q.substring(0, amp);
+                q = android.net.Uri.decode(q.replace('+', ' '));
+                fallback = "https://www.google.com/maps/search/?api=1&query="
+                        + android.net.Uri.encode(q) + "&force=pwa";
+            }
+        } catch (Exception ignored) {}
+        boolean realTap = userGesture || (System.currentTimeMillis() - lastMapUserTap < 2500);
+        if (!realTap || fallback == null || !fallback.startsWith("http")) return true;
+        long now = System.currentTimeMillis();
+        if (now - lastMapNavHandoff < 2500) return true;
+        String rk = routeKey(fallback);
+        if (!rk.isEmpty() && rk.equals(routeKey(v.getUrl() == null ? "" : v.getUrl()))) return true;
+        lastMapNavHandoff = now;
+        lastMapNavKey = rk;
+        final String fb = fallback;
+        v.post(() -> v.loadUrl(fb));
+        return true;
+    }
+
+    /** Destination key of a /maps/dir/... URL, ignoring coordinates, zoom and tracking params. */
+    private static String routeKey(String url) {
+        int i = url.indexOf("/maps/dir/");
+        if (i < 0) return "";
+        String s = url.substring(i + 10);
+        int at = s.indexOf("/@");
+        if (at >= 0) s = s.substring(0, at);
+        int q = s.indexOf('?');
+        if (q >= 0) s = s.substring(0, q);
+        int slash = s.lastIndexOf('/');
+        return slash >= 0 ? s.substring(slash + 1) : s;
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override public void openInCardMap(String destOrQuery) {
         if (!Prefs.internetAvailable(this)) {
@@ -839,6 +911,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapHost.setClipToOutline(true);
 
         mapWeb = new WebView(this);
+        mapWeb.addJavascriptInterface(new Object() {
+            @android.webkit.JavascriptInterface public void onTap() {
+                lastMapUserTap = System.currentTimeMillis();
+            }
+        }, "carTap");
         mapWeb.setBackgroundColor(0xFFE5E3DF);
         WebSettings ws = mapWeb.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -846,9 +923,19 @@ public final class MainActivity extends android.app.Activity implements HomeView
         ws.setGeolocationEnabled(true);
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
+        ws.setSupportMultipleWindows(true);
+        ws.setJavaScriptCanOpenWindowsAutomatically(true);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(false);
         mapWeb.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onCreateWindow(WebView view, boolean isDialog,
+                                                     boolean isUserGesture, android.os.Message resultMsg) {
+                // Google Maps sometimes opens Directions / Start in a new window.
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(mapWeb);
+                resultMsg.sendToTarget();
+                return true;
+            }
             @Override public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback cb) {
                 boolean trusted = origin != null && (origin.contains("google.") || origin.contains("openstreetmap."));
                 cb.invoke(origin, trusted, false);
@@ -857,8 +944,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapWeb.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 String u = req.getUrl() != null ? req.getUrl().toString() : "";
-                if (u.startsWith("http://") || u.startsWith("https://")) return false;
-                return true; // keep navigation inside the card instead of jumping out to external Maps
+                boolean gesture = android.os.Build.VERSION.SDK_INT >= 24 && req.hasGesture();
+                return handleMapSchemeUrl(v, u, gesture);
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView v, String u) {
+                return handleMapSchemeUrl(v, u, false);
             }
             @Override public void onPageFinished(WebView v, String u) {
                 applyMapCardCss();
@@ -929,7 +1019,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private void applyMapCardCss() {
         if (mapWeb == null) return;
         mapWeb.evaluateJavascript(
-                "(function(){var id='cl-map-css';var s=document.getElementById(id);"
+                "(function(){var fullscreen=" + (mapFullscreen ? "true" : "false") + ";"
+                + "var id='cl-map-css';var s=document.getElementById(id);"
                 + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
                 + "var css='*{-webkit-tap-highlight-color:transparent!important;outline:none!important}"
                 + "html,body{margin:0!important;padding:0!important;overflow:hidden!important}';"
@@ -942,6 +1033,35 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "}else if(tx==='open app'||tx==='use the app'||tx==='get the app'||tx==='open in app'){"
                 + "btns[i].style.setProperty('display','none','important');"
                 + "}"
+                + "if(!window.__carTapBound){window.__carTapBound=1;"
+                + "var f=function(e){if(e.isTrusted){try{carTap.onTap();}catch(err){}}};"
+                + "document.addEventListener('touchend',f,true);"
+                + "document.addEventListener('click',f,true);}"
+                // Directions / Start active: show only the map and its route path in the card,
+                // with every Google Maps panel, search bar and button hidden (PiP-style, in-card).
+                + "var route=!fullscreen&&location.pathname.indexOf('/maps/dir/')>=0;"
+                + "var app=document.getElementById('app');"
+                + "var moc=document.querySelector('[data-test-id=moc]');"
+                + "var anc=null;"
+                + "if(moc&&app){anc=moc;while(anc.parentElement&&anc.parentElement!==app)anc=anc.parentElement;}"
+                + "if(window.__clRouteHide){var prev=window.__clRouteHide;"
+                + "for(var j=0;j<prev.length;j++){var p=prev[j];"
+                + "p.style.removeProperty('display');p.style.removeProperty('transform');"
+                + "p.style.removeProperty('max-height');p.style.removeProperty('height');"
+                + "p.style.removeProperty('top');}window.__clRouteHide=null;}"
+                + "if(route&&anc){var hidden=[];"
+                + "for(var k=0;k<app.children.length;k++){"
+                + "if(app.children[k]!==anc){app.children[k].style.setProperty('display','none','important');"
+                + "hidden.push(app.children[k]);}}"
+                + "for(var b=0;b<document.body.children.length;b++){var bc=document.body.children[b];"
+                + "if(bc!==app&&bc.tagName!=='SCRIPT'&&bc.tagName!=='STYLE'){"
+                + "bc.style.setProperty('display','none','important');hidden.push(bc);}}"
+                + "anc.style.setProperty('max-height','none','important');"
+                + "anc.style.setProperty('height','100%','important');"
+                + "anc.style.setProperty('transform','none','important');"
+                + "var dy=-anc.getBoundingClientRect().top;"
+                + "anc.style.setProperty('transform','translateY('+Math.round(dy)+'px)','important');"
+                + "hidden.push(anc);window.__clRouteHide=hidden;}"
                 + "}})();", null);
     }
 
@@ -976,6 +1096,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
         uiHandler.postDelayed(() -> {
             if (mapWeb != null && mapOpen) {
                 mapWeb.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
+                applyMapCardCss();
+                uiHandler.postDelayed(() -> applyMapCardCss(), 600);
             }
         }, 150);
     }

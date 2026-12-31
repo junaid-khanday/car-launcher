@@ -44,6 +44,9 @@ final class HomeView extends View {
         void setBrightness(float brightness);
         void resetTrip();
         void toggleMute();
+        void restartLauncher();
+        void volumeUp();
+        void volumeDown();
         boolean isMuted();
         void openInCardVideo();
         boolean isInCardVideoOpen();
@@ -51,6 +54,9 @@ final class HomeView extends View {
         boolean isInCardMapOpen();
         void onOverlayVisibilityChanged();
         void openOdoEditor();
+        void openAqiPage();
+        void openWeatherPage();
+        void beginPickGeo(String prefKey, String label);
     }
 
     private static final int HIT_GAUGE = 1,
@@ -60,6 +66,9 @@ final class HomeView extends View {
             HIT_MEDIA_CARD = 40, HIT_MEDIA_PREV = 41, HIT_MEDIA_PLAY = 42, HIT_MEDIA_NEXT = 43,
             HIT_MEDIA_VIDEO = 44,
             HIT_MUTE = 50,
+            HIT_RESTART = 51,
+            HIT_VOL_DOWN = 52,
+            HIT_VOL_UP = 53,
             HIT_ICON_BASE = 60, // 0..5 -> 60..65
             HIT_DRAWER_CAR = 80, HIT_DRAWER_ENGINE = 81, HIT_DRAWER_SETTINGS = 82,
             HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85,
@@ -102,6 +111,9 @@ final class HomeView extends View {
     private final RectF mediaVideoBtnRect = new RectF();
     private final RectF[] mediaBtnRects = new RectF[3];
     private final RectF muteRect = new RectF();
+    private final RectF restartRect = new RectF();
+    private final RectF volDownRect = new RectF();
+    private final RectF volUpRect = new RectF();
     private final RectF iconsCardRect = new RectF();
     private final RectF[] iconRects = new RectF[QUICK_COUNT];
 
@@ -351,11 +363,21 @@ final class HomeView extends View {
             drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
 
             // Bottom-right: Media + Mute
-            float muteH = Math.max(dp(64), botH * 0.30f);
-            mediaCardRect.set(rightX, botY, rightX + colW, botY + botH - muteH - gap);
-            muteRect.set(rightX, mediaCardRect.bottom + gap, rightX + colW, botY + botH);
+            float muteH = Math.max(dp(58), botH * 0.26f);
+            float ctrlH = Math.max(dp(44), botH * 0.18f);
+            mediaCardRect.set(rightX, botY, rightX + colW, botY + botH - muteH - ctrlH - gap * 2);
+            muteRect.set(rightX, mediaCardRect.bottom + gap, rightX + colW, mediaCardRect.bottom + gap + muteH);
+            float ctlTop = muteRect.bottom + gap;
+            float ctlBottom = botY + botH;
+            float splitX = rightX + colW * 0.52f;
+            restartRect.set(rightX, ctlTop, splitX - gap / 2f, ctlBottom);
+            volDownRect.set(splitX + gap / 2f, ctlTop, splitX + gap / 2f + (rightX + colW - (splitX + gap / 2f) - gap / 2f) / 2f, ctlBottom);
+            volUpRect.set(volDownRect.right + gap / 2f, ctlTop, rightX + colW, ctlBottom);
             drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
             drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
+            drawRestartCard(cv, restartRect, card, pressBg, fg, sub);
+            drawVolButton(cv, volDownRect, card, pressBg, fg, false);
+            drawVolButton(cv, volUpRect, card, pressBg, fg, true);
         } else {
             // Wide 3-column layout matching 1-home.png / 2-driving.png / 3-light.png / 5-no-fuel-log.png
             float availW = w - pad * 2 - gap * 2;
@@ -375,17 +397,29 @@ final class HomeView extends View {
             // Column 2: Map/Work/Home + AQI/Weather + Utility rows
             drawMiddleColumn(cv, x2, pad, midW, colH, gap, card, pressBg, divider, fg, sub, accent, warn);
 
-            // Column 3: Media + Mute + 3x2 Quick Icons
-            float mediaH = (colH - gap * 2) * 0.39f;
-            float muteH  = (colH - gap * 2) * 0.17f;
-            float iconsH = colH - gap * 2 - mediaH - muteH;
+            // Column 3: Media + Mute + Restart/Volume + 3x2 Quick Icons
+            float mediaH = (colH - gap * 3) * 0.36f;
+            float muteH  = (colH - gap * 3) * 0.14f;
+            float ctrlH  = (colH - gap * 3) * 0.10f;
+            float iconsH = colH - gap * 3 - mediaH - muteH - ctrlH;
 
             mediaCardRect.set(x3, pad, x3 + rightW, pad + mediaH);
             muteRect.set(x3, mediaCardRect.bottom + gap, x3 + rightW, mediaCardRect.bottom + gap + muteH);
-            iconsCardRect.set(x3, muteRect.bottom + gap, x3 + rightW, pad + colH);
+            float ctlTop = muteRect.bottom + gap;
+            float ctlBottom = ctlTop + ctrlH;
+            float splitX = x3 + rightW * 0.52f;
+            restartRect.set(x3, ctlTop, splitX - gap / 2f, ctlBottom);
+            float volAreaLeft = splitX + gap / 2f;
+            float volBtnW = (x3 + rightW - volAreaLeft - gap / 2f) / 2f;
+            volDownRect.set(volAreaLeft, ctlTop, volAreaLeft + volBtnW, ctlBottom);
+            volUpRect.set(volDownRect.right + gap / 2f, ctlTop, x3 + rightW, ctlBottom);
+            iconsCardRect.set(x3, restartRect.bottom + gap, x3 + rightW, pad + colH);
 
             drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
             drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
+            drawRestartCard(cv, restartRect, card, pressBg, fg, sub);
+            drawVolButton(cv, volDownRect, card, pressBg, fg, false);
+            drawVolButton(cv, volUpRect, card, pressBg, fg, true);
             drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
         }
 
@@ -681,6 +715,50 @@ final class HomeView extends View {
         text.setTextAlign(Paint.Align.LEFT);
         text.setColor(muted ? warn : fg);
         cv.drawText(label, startX + iconSz + dp(12), r.centerY() + text.getTextSize() * 0.34f, text);
+    }
+
+    private void drawVolButton(Canvas cv, RectF r, int card, int pressBg, int fg, boolean up) {
+        drawRound(cv, r, dp(14), pressed == (up ? HIT_VOL_UP : HIT_VOL_DOWN) ? pressBg : card);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(dp(2f));
+        stroke.setColor(fg);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        float cx = r.centerX();
+        float cy = r.centerY();
+        float s = Math.min(dp(10), r.height() * 0.22f);
+        cv.drawLine(cx - s, cy, cx + s, cy, stroke);
+        if (up) cv.drawLine(cx, cy - s, cx, cy + s, stroke);
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTypeface(medFace);
+        text.setTextSize(dp(8.5f));
+        text.setColor(fg);
+        cv.drawText(up ? "VOL" : "VOL", cx, r.bottom - dp(4), text);
+    }
+
+    private void drawRestartCard(Canvas cv, RectF r, int card, int pressBg, int fg, int sub) {
+        drawRound(cv, r, dp(14), pressed == HIT_RESTART ? pressBg : card);
+        float iconSz = Math.min(dp(20), r.height() * 0.45f);
+        float cx = r.left + dp(18) + iconSz / 2f;
+        float cy = r.centerY();
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(dp(1.8f));
+        stroke.setColor(fg);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        android.graphics.RectF arc = new android.graphics.RectF(cx - iconSz/2f, cy - iconSz/2f, cx + iconSz/2f, cy + iconSz/2f);
+        cv.drawArc(arc, -40, 300, false, stroke);
+        float ax = cx + (float)(Math.cos(Math.toRadians(-40)) * iconSz/2f);
+        float ay = cy + (float)(Math.sin(Math.toRadians(-40)) * iconSz/2f);
+        cv.drawLine(ax, ay, ax - dp(4), ay - dp(2), stroke);
+        cv.drawLine(ax, ay, ax - dp(1), ay + dp(4), stroke);
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(14), Math.min(dp(20), r.height() * 0.34f)));
+        text.setColor(fg);
+        cv.drawText("Restart", cx + iconSz/2f + dp(10), r.centerY() + text.getTextSize() * 0.34f, text);
     }
 
     private void drawIconsCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent) {
@@ -1304,6 +1382,9 @@ final class HomeView extends View {
             return HIT_MEDIA_CARD;
         }
         if (muteRect.contains(x, y)) return HIT_MUTE;
+        if (restartRect.contains(x, y)) return HIT_RESTART;
+        if (volDownRect.contains(x, y)) return HIT_VOL_DOWN;
+        if (volUpRect.contains(x, y)) return HIT_VOL_UP;
         for (int i = 0; i < QUICK_COUNT; i++) if (iconRects[i].contains(x, y)) return HIT_ICON_BASE + i;
         return -1;
     }
@@ -1396,11 +1477,12 @@ final class HomeView extends View {
                 if (!hm.isEmpty()) actions.openInCardMap(hm); else showGeoPrompt(Prefs.HOME_GEO, "Home address");
                 break;
             }
-            case HIT_AQI_WX:
-                maybeFetchWeather(true);
-                Toast.makeText(c, wx.text.isEmpty() ? "Waiting for GPS/weather..." : wx.text + " " + wx.temp,
-                        Toast.LENGTH_SHORT).show();
+            case HIT_AQI_WX: {
+                // left side = AQI, right side = weather
+                if (x < wxCardRect.centerX()) actions.openAqiPage();
+                else actions.openWeatherPage();
                 break;
+            }
             case HIT_UTIL_TOP:
                 if (trip.speedKmh() > 2f) launchSearch("petrol station");
                 else toggleParkingTimer();
@@ -1424,6 +1506,9 @@ final class HomeView extends View {
                 break;
             }
             case HIT_MUTE: actions.toggleMute(); break;
+            case HIT_RESTART: actions.restartLauncher(); break;
+            case HIT_VOL_DOWN: actions.volumeDown(); break;
+            case HIT_VOL_UP: actions.volumeUp(); break;
             case HIT_ICON_BASE:
                 // Open generic in-card media chooser unless the user explicitly pinned another app here
                 if (Prefs.str(c, Prefs.BUTTON + 0, "").isEmpty()) actions.openInCardVideo();
@@ -1479,10 +1564,18 @@ final class HomeView extends View {
 
     private void showGeoPrompt(final String key, final String title) {
         final EditText et = new EditText(c);
-        et.setHint("Address or geo:0,0?q=...");
+        et.setHint("Address or lat,lon (or pick on map)");
         et.setText(Prefs.str(c, key, ""));
         new AlertDialog.Builder(c).setTitle(title).setView(et)
-                .setPositiveButton("Save", (d, w) -> Prefs.setStr(c, key, et.getText().toString()))
+                .setPositiveButton("Save", (d, w) -> {
+                    Prefs.setStr(c, key, et.getText().toString().trim());
+                    invalidate();
+                })
+                .setNeutralButton("Pick on map", (d, w) -> {
+                    String manual = et.getText().toString().trim();
+                    if (!manual.isEmpty()) Prefs.setStr(c, key, manual);
+                    actions.beginPickGeo(key, title);
+                })
                 .setNegativeButton("Cancel", null).show();
     }
 

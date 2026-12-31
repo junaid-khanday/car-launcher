@@ -68,9 +68,21 @@ public final class MainActivity extends android.app.Activity implements HomeView
             }
         }
     };
-    private long lastMapNavHandoff;
+    // Drive alerts: overspeed warning + gear shift voice (works without map/nav)
+    private int lastAnnouncedGear = -1;
+    private long lastOverspeedVoiceMs = 0;
+    private long lastGearVoiceMs = 0;
+    private final Runnable driveAlertTick = new Runnable() {
+        @Override public void run() {
+            checkDriveAlerts();
+            uiHandler.postDelayed(this, 1200);
+        }
+    };    private long lastMapNavHandoff;
     private long lastMapUserTap;
     private String lastMapNavKey = "";
+    private String pendingGeoSaveKey = null;
+    private String pendingGeoSaveLabel = null;
+    private android.widget.TextView mapSavePlaceBtn;
     private final Runnable hideMapControls = new Runnable() {
         @Override public void run() { setMapControlsVisible(false); }
     };
@@ -152,6 +164,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         if (videoOpen || mapOpen) {
             uiHandler.removeCallbacks(videoBoundsSync);
+        uiHandler.removeCallbacks(driveAlertTick);
             uiHandler.post(videoBoundsSync);
         }
     }
@@ -159,6 +172,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @Override protected void onPause() {
         FloatingBackService.notifyActivity(false);
         uiHandler.removeCallbacks(videoBoundsSync);
+        uiHandler.removeCallbacks(driveAlertTick);
         if (videoWeb != null) videoWeb.onPause();
         if (mapWeb != null) mapWeb.onPause();
         if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
@@ -179,7 +193,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override protected void onDestroy() {
         uiHandler.removeCallbacks(videoBoundsSync);
+        uiHandler.removeCallbacks(driveAlertTick);
         uiHandler.removeCallbacks(navVoiceTick);
+        uiHandler.removeCallbacks(driveAlertTick);
         closeInCardVideo();
         closeInCardMap();
         if (navVoice != null) { navVoice.release(); navVoice = null; }
@@ -209,6 +225,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         changed = setF(i, "set_mileage", Prefs.CAR_MILEAGE) || changed;
         changed = setF(i, "set_avg", Prefs.CAR_AVG_MANUAL) || changed;
         changed = setF(i, "set_next_refuel_km", Prefs.CAR_NEXT_REFUEL_KM) || changed;
+        if (i.hasExtra("set_speed_limit")) { Prefs.setInt(this, Prefs.SPEED_LIMIT, i.getIntExtra("set_speed_limit", 0)); changed = true; }
         if (i.hasExtra("set_model")) { String m = i.getStringExtra("set_model"); if (m != null) { CarPresets.apply(this, CarPresets.get(m)); changed = true; } }
         if (i.hasExtra("add_drive_km")) {
             float km = i.getFloatExtra("add_drive_km", 0f);
@@ -216,6 +233,23 @@ public final class MainActivity extends android.app.Activity implements HomeView
             float speed = i.getFloatExtra("drive_speed_kmh", mins > 0 ? (km / (mins / 60f)) : 0f);
             trip.addDrive(km, mins, speed);
             changed = true;
+        }
+        if (i.hasExtra("add_fuel_l")) {
+            float add = i.getFloatExtra("add_fuel_l", 0f);
+            if (add > 0f) {
+                com.carlauncher.CarPresets.Preset preset = com.carlauncher.CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+                float tank = Prefs.flt(this, Prefs.CAR_TANK_L, preset.tankL);
+                float cur = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
+                float nf = cur + add;
+                if (tank > 0f) nf = Math.min(tank, nf);
+                Prefs.setFlt(this, Prefs.CAR_FUEL_L, Math.max(0f, nf));
+                float mileage = Prefs.flt(this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
+                float next = Prefs.flt(this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+                if (next > 0f && next <= trip.odoKm() && mileage > 0f) {
+                    Prefs.setFlt(this, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (nf * mileage));
+                }
+                changed = true;
+            }
         }
         if (i.hasExtra("start_sim_km")) {
             float km = i.getFloatExtra("start_sim_km", 0f);
@@ -232,6 +266,86 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (!i.hasExtra(extra)) return false;
         Prefs.setFlt(this, key, i.getFloatExtra(extra, 0f));
         return true;
+    }
+
+    private int gearForSpeed(float kmh) {
+        if (kmh < 1f) return 0; // N
+        if (kmh < 10f) return 1;
+        if (kmh < 20f) return 2;
+        if (kmh < 35f) return 3;
+        if (kmh < 55f) return 4;
+        if (kmh < 80f) return 5;
+        return 6;
+    }
+    private boolean shouldSuggestUp(float kmh, int gear) {
+        switch (gear) {
+            case 1: return kmh > 8f;
+            case 2: return kmh > 17f;
+            case 3: return kmh > 30f;
+            case 4: return kmh > 48f;
+            case 5: return kmh > 72f;
+            default: return false;
+        }
+    }
+    private boolean shouldSuggestDown(float kmh, int gear) {
+        switch (gear) {
+            case 2: return kmh < 11f;
+            case 3: return kmh < 21f;
+            case 4: return kmh < 36f;
+            case 5: return kmh < 56f;
+            case 6: return kmh < 82f;
+            default: return false;
+        }
+    }
+    private int lastAnnouncedDownGear = -1;
+    private void checkDriveAlerts() {
+        if (trip == null) return;
+        float speed = trip.displaySpeedKmh();
+        int limit = Prefs.integer(this, Prefs.SPEED_LIMIT, 0);
+        long now = System.currentTimeMillis();
+        if (limit > 0 && speed > limit + 1f) {
+            if (now - lastOverspeedVoiceMs > 8000) {
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announce("Warning. Speed limit " + limit + " kilometers per hour. Slow down.", true);
+                lastOverspeedVoiceMs = now;
+            }
+        } else if (limit > 0 && speed < limit - 3f) {
+            // allow next warning after user slows down
+            if (now - lastOverspeedVoiceMs > 4000) lastOverspeedVoiceMs = now - 5000;
+        }
+
+        int gear = gearForSpeed(speed);
+        if (gear <= 0) { lastAnnouncedGear = 0; lastAnnouncedDownGear = 0; return; }
+        if (shouldSuggestUp(speed, gear)) {
+            if (gear != lastAnnouncedGear && now - lastGearVoiceMs > 5000) {
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announce("Shift up. Gear " + (gear + 1) + ".", true);
+                lastAnnouncedGear = gear;
+                lastAnnouncedDownGear = -1;
+                lastGearVoiceMs = now;
+            }
+        } else if (shouldSuggestDown(speed, gear)) {
+            if (gear != lastAnnouncedDownGear && now - lastGearVoiceMs > 5000) {
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announce("Shift down. Gear " + (gear - 1) + ".", true);
+                lastAnnouncedDownGear = gear;
+                lastAnnouncedGear = -1;
+                lastGearVoiceMs = now;
+            }
+        } else {
+            if (gear != lastAnnouncedGear) lastAnnouncedGear = -1;
+            if (gear != lastAnnouncedDownGear) lastAnnouncedDownGear = -1;
+        }
+    }
+    private void ensureNavVoice() {
+        if (navVoice == null) navVoice = new NavVoice(this, (main, sub) -> {
+            if (mapNavMain != null) mapNavMain.setText(main == null ? "" : main);
+            if (mapNavSub != null) mapNavSub.setText(sub == null ? "" : sub);
+            if (mapNavBox != null) {
+                boolean show = (main != null && !main.isEmpty()) || (sub != null && !sub.isEmpty());
+                mapNavBox.setVisibility((mapOpen && mapFullscreen && show) ? View.VISIBLE : View.GONE);
+            }
+        });
     }
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         if (req == REQ_LOCATION) view.onResume();
@@ -412,6 +526,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
         videoFullscreen = false;
         showVideoControlsTemporarily();
         uiHandler.postDelayed(videoBoundsSync, 300);
+        uiHandler.removeCallbacks(driveAlertTick);
+        uiHandler.postDelayed(driveAlertTick, 1200);
         view.invalidate();
     }
 
@@ -1117,6 +1233,16 @@ public final class MainActivity extends android.app.Activity implements HomeView
         flp.leftMargin = (int) dp(5);
         mapHost.addView(mapFullBtn, flp);
 
+        mapSavePlaceBtn = floatChip("Save place", v -> savePickedMapPlace());
+        mapSavePlaceBtn.setTextSize(12);
+        mapSavePlaceBtn.setElevation(dp(12));
+        FrameLayout.LayoutParams spl = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, (int) dp(34), Gravity.BOTTOM | Gravity.START);
+        spl.leftMargin = (int) dp(8);
+        spl.bottomMargin = (int) dp(8);
+        mapHost.addView(mapSavePlaceBtn, spl);
+        mapSavePlaceBtn.setVisibility(pendingGeoSaveKey == null ? View.GONE : View.VISIBLE);
+
         android.widget.LinearLayout navBox = new android.widget.LinearLayout(this);
         navBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         navBox.setPadding((int) dp(10), (int) dp(5), (int) dp(10), (int) dp(5));
@@ -1162,8 +1288,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapFullscreen = false;
         showMapControlsTemporarily();
         uiHandler.removeCallbacks(videoBoundsSync);
+        uiHandler.removeCallbacks(driveAlertTick);
         uiHandler.postDelayed(videoBoundsSync, 1500);
         uiHandler.removeCallbacks(navVoiceTick);
+        uiHandler.removeCallbacks(driveAlertTick);
         uiHandler.post(navVoiceTick);
         view.invalidate();
     }
@@ -1250,6 +1378,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
             mapFullBtn.setVisibility(vis);
             if (show) mapFullBtn.bringToFront();
         }
+        if (mapSavePlaceBtn != null) {
+            boolean showSave = show && pendingGeoSaveKey != null;
+            mapSavePlaceBtn.setVisibility(showSave ? View.VISIBLE : View.GONE);
+            if (showSave) mapSavePlaceBtn.bringToFront();
+        }
     }
 
     private void toggleMapFullscreen() {
@@ -1262,6 +1395,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapHost.requestLayout();
         if (mapCloseBtn != null) mapCloseBtn.bringToFront();
         if (mapFullBtn != null) mapFullBtn.bringToFront();
+        if (mapSavePlaceBtn != null && pendingGeoSaveKey != null) mapSavePlaceBtn.bringToFront();
         uiHandler.postDelayed(() -> {
             if (mapWeb == null || !mapOpen) return;
             applyMapCardCss();
@@ -1322,12 +1456,15 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     private void closeInCardMap() {
+        pendingGeoSaveKey = null;
+        pendingGeoSaveLabel = null;
         mapOpen = false;
         mapFullscreen = false;
         mapCloseBtn = null;
         mapFullBtn = null;
         uiHandler.removeCallbacks(hideMapControls);
         uiHandler.removeCallbacks(navVoiceTick);
+        uiHandler.removeCallbacks(driveAlertTick);
         if (navVoice != null) navVoice.stop();
         mapNavBox = null;
         mapNavMain = null;
@@ -1400,6 +1537,93 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override public void openSettings() { startActivity(new Intent(this, SettingsActivity.class)); }
     @Override public void openEngine() { startActivity(new Intent(this, EngineActivity.class)); }
+
+    @Override public void openAqiPage() {
+        if (trip != null && trip.hasCoords()) {
+            String url = "https://www.google.com/search?q=aqi+near+me";
+            openInCardMap(null);
+            if (mapWeb != null) mapWeb.loadUrl(url);
+        } else {
+            openInCardMap(null);
+            if (mapWeb != null) mapWeb.loadUrl("https://www.google.com/search?q=air+quality+near+me");
+        }
+    }
+    @Override public void openWeatherPage() {
+        if (trip != null && trip.hasCoords()) {
+            String lat = String.format(java.util.Locale.US, "%.5f", trip.latitude());
+            String lon = String.format(java.util.Locale.US, "%.5f", trip.longitude());
+            openInCardMap(null);
+            if (mapWeb != null) mapWeb.loadUrl("https://www.google.com/search?q=weather+" + lat + "," + lon);
+        } else {
+            openInCardMap(null);
+            if (mapWeb != null) mapWeb.loadUrl("https://www.google.com/search?q=weather");
+        }
+    }
+
+    @Override public void beginPickGeo(final String prefKey, final String label) {
+        pendingGeoSaveKey = prefKey;
+        pendingGeoSaveLabel = label;
+        String existing = Prefs.str(this, prefKey, "").trim();
+        openInCardMap(existing.isEmpty() ? null : existing);
+        if (mapSavePlaceBtn != null) mapSavePlaceBtn.setVisibility(View.VISIBLE);
+        toast("Move/search place, then tap Save " + label);
+    }
+
+    private void savePickedMapPlace() {
+        if (pendingGeoSaveKey == null) { toast("No place selected"); return; }
+        String url = (mapWeb != null && mapWeb.getUrl() != null) ? mapWeb.getUrl() : "";
+        String value = extractMapPlaceValue(url);
+        if (value.isEmpty()) { toast("Open a place/directions on map first"); return; }
+        Prefs.setStr(this, pendingGeoSaveKey, value);
+        toast((pendingGeoSaveLabel == null ? "Place" : pendingGeoSaveLabel) + " saved");
+        pendingGeoSaveKey = null; pendingGeoSaveLabel = null;
+        if (mapSavePlaceBtn != null) mapSavePlaceBtn.setVisibility(View.GONE);
+    }
+
+    private String extractMapPlaceValue(String url) {
+        if (url == null) return "";
+        try {
+            android.net.Uri u = android.net.Uri.parse(url);
+            String q = u.getQueryParameter("q");
+            if (q != null && !q.trim().isEmpty()) return q.trim();
+            String query = u.getQueryParameter("query");
+            if (query != null && !query.trim().isEmpty()) return query.trim();
+            String dest = u.getQueryParameter("destination");
+            if (dest != null && !dest.trim().isEmpty()) return dest.trim();
+            // /maps/place/<name>/...
+            String path = u.getPath();
+            if (path != null) {
+                int p = path.indexOf("/maps/place/");
+                if (p >= 0) {
+                    String rest = path.substring(p + "/maps/place/".length());
+                    int slash = rest.indexOf('/');
+                    String name = slash >= 0 ? rest.substring(0, slash) : rest;
+                    name = java.net.URLDecoder.decode(name, "UTF-8").replace('+', ' ').trim();
+                    if (!name.isEmpty() && !name.startsWith("@")) return name;
+                }
+                // /maps/dir/.../.../<dest>
+                int d = path.indexOf("/maps/dir/");
+                if (d >= 0) {
+                    String rest = path.substring(d + "/maps/dir/".length());
+                    String[] parts = rest.split("/");
+                    for (int i = parts.length - 1; i >= 0; i--) {
+                        String part = java.net.URLDecoder.decode(parts[i], "UTF-8").replace('+',' ').trim();
+                        if (part.isEmpty() || part.startsWith("@") || part.startsWith("data=")) continue;
+                        // skip origin when it's coords-like and destination exists
+                        return part;
+                    }
+                }
+                // /@lat,lon
+                int at = path.indexOf("/@");
+                if (at >= 0) {
+                    String rest = path.substring(at + 2);
+                    String[] parts = rest.split(",");
+                    if (parts.length >= 2) return parts[0] + "," + parts[1];
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
 
     @Override public void openOdoEditor() {
         startActivity(new Intent(this, OdoEditorActivity.class));
@@ -1511,4 +1735,21 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public boolean isMuted() { return Prefs.bool(this, Prefs.MUTE, false); }
+
+    @Override public void restartLauncher() {
+        try { if (trip != null) trip.stopSimulation(); } catch (Throwable ignored) {}
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(i);
+        } catch (Throwable ignored) {}
+        try { finish(); } catch (Throwable ignored) {}
+    }
+
+    @Override public void volumeUp() {
+        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+    }
+    @Override public void volumeDown() {
+        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+    }
 }

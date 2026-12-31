@@ -92,13 +92,21 @@ final class NavVoice {
         }
     }
 
+    /** Public alert for non-nav warnings (speed limit / gear). */
+    synchronized void announce(String text, boolean urgent) {
+        speak(text, urgent);
+    }
+
     private synchronized void speak(String text, boolean urgent) {
         if (text == null || text.trim().isEmpty()) return;
         long now = System.currentTimeMillis();
         if (!urgent && now - lastSpeakMs < 3500) return;
-        lastSpeakMs = now;
         ensureTts();
-        if (!ttsReady || tts == null) return;
+        if (!ttsReady || tts == null) {
+            // don't consume throttle when TTS isn't ready yet; try again next tick
+            return;
+        }
+        lastSpeakMs = now;
         try {
             Bundle b = new Bundle();
             b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,

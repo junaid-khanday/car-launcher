@@ -120,9 +120,10 @@ public final class OdoEditorActivity extends Activity {
 
         addSection("Averages / Refuel");
         float avg = Prefs.flt(this, Prefs.CAR_AVG_MANUAL, 0f);
-        float next = Prefs.flt(this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+        float rangeNow = (mileage > 0 && fuel > 0) ? (mileage * fuel) : 0f;
         addValueRow("Average speed", avg > 0 ? String.format(Locale.US, "%.1f km/h", avg) : "Auto (GPS)", "0 = auto from GPS", () -> editPrefFloat("Average speed (km/h, 0=auto)", Prefs.CAR_AVG_MANUAL, 0f));
-        addValueRow("Next refuel at ODO", next > 0 ? String.format(Locale.US, "%.0f km", next) : "Not set", "Shows km left to refuel", () -> editPrefFloat("Next refuel at ODO (km, 0=unset)", Prefs.CAR_NEXT_REFUEL_KM, 0f));
+        addValueRow("Next refuel (range)", rangeNow > 0 ? (String.format(Locale.US, "%.0f km", rangeNow) + String.format(Locale.US, "  (%.1f L left)", fuel)) : "--", "Total petrol range = mileage × fuel left", null);
+        addValueRow("Add fuel (liters)", "+ Add", "Fill/refuel: adds liters to fuel left and updates range", () -> addFuel());
 
         outer.addView(card);
         sv.addView(outer);
@@ -203,6 +204,72 @@ public final class OdoEditorActivity extends Activity {
                         Prefs.setStr(OdoEditorActivity.this, Prefs.CAR_MODEL, "custom");
                     }
                     rebuild();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void editNextRefuelLiters() {
+        CarPresets.Preset preset = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+        float mileage = Prefs.flt(this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
+        float next = Prefs.flt(this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+        float curL = (next > trip.odoKm() && mileage > 0f) ? ((next - trip.odoKm()) / mileage) : 0f;
+        final EditText et = numField(curL > 0 ? String.format(Locale.US, "%.1f", curL) : "");
+        et.setHint("Liters to refuel next (e.g. 10)");
+        new AlertDialog.Builder(this).setTitle("Next refuel (liters)").setView(pad(et))
+                .setPositiveButton("Save", (d, w) -> {
+                    try {
+                        float liters = Float.parseFloat(et.getText().toString().trim());
+                        if (liters <= 0f) {
+                            Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+                        } else if (mileage > 0f) {
+                            float tank = Prefs.flt(OdoEditorActivity.this, Prefs.CAR_TANK_L, preset.tankL);
+                            float fuel = liters;
+                            if (tank > 0f) fuel = Math.min(tank, fuel);
+                            Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_FUEL_L, Math.max(0f, fuel));
+                            Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (fuel * mileage));
+                        }
+                        rebuild();
+                    } catch (Exception ignored) {}
+                })
+                .setNeutralButton("Clear", (d, w) -> { Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_NEXT_REFUEL_KM, 0f); rebuild(); })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void addFuel() {
+        final EditText et = numField("");
+        et.setHint("Liters to add (e.g. 10)");
+        new AlertDialog.Builder(this).setTitle("Add fuel (L)").setView(pad(et))
+                .setPositiveButton("Add", (d, w) -> {
+                    try {
+                        float add = Float.parseFloat(et.getText().toString().trim());
+                        if (add <= 0f) return;
+                        CarPresets.Preset preset = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+                        float tank = Prefs.flt(this, Prefs.CAR_TANK_L, preset.tankL);
+                        float cur = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
+                        float nf = cur + add;
+                        if (tank > 0f) nf = Math.min(tank, nf);
+                        Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_FUEL_L, Math.max(0f, nf));
+                        // if next refuel target was set/ reached, push it forward based on new range
+                        float mileage = Prefs.flt(OdoEditorActivity.this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
+                        float next = Prefs.flt(OdoEditorActivity.this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+                        if (next > 0f && next <= trip.odoKm() && mileage > 0f) {
+                            Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (nf * mileage));
+                        }
+                        rebuild();
+                    } catch (Exception ignored) {}
+                })
+                .setNeutralButton("Fill full tank", (d, w) -> {
+                    CarPresets.Preset preset = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+                    float tank = Prefs.flt(this, Prefs.CAR_TANK_L, preset.tankL);
+                    if (tank > 0f) {
+                        Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_FUEL_L, tank);
+                        float mileage = Prefs.flt(OdoEditorActivity.this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
+                        float next = Prefs.flt(OdoEditorActivity.this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+                        if (next > 0f && next <= trip.odoKm() && mileage > 0f) {
+                            Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (tank * mileage));
+                        }
+                        rebuild();
+                    }
                 })
                 .setNegativeButton("Cancel", null).show();
     }

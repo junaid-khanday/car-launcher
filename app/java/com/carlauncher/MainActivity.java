@@ -539,7 +539,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         videoHost = buildVideoHost();
 
         videoWeb = new WebView(this);
-        videoWeb.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Window is already hardware accelerated; omit extra offscreen WebView FBO layer to save GPU RAM on 500MB devices
         videoWeb.setBackgroundColor(0xFF0A0808);
         WebSettings ws = videoWeb.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -1134,7 +1134,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (mapNavBox != null) { boolean show = main != null && !main.isEmpty(); mapNavBox.setVisibility(show ? View.VISIBLE : View.GONE); if (show) mapNavBox.bringToFront(); }
         });
         mapWeb = new WebView(this);
-        mapWeb.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Window is already hardware accelerated; omit extra offscreen WebView FBO layer to save GPU RAM on 500MB devices
         mapWeb.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface public void onTap() {
                 lastMapUserTap = System.currentTimeMillis();
@@ -1156,7 +1156,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         ws.setSupportMultipleWindows(true);
         ws.setJavaScriptCanOpenWindowsAutomatically(true);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-        if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(true);
+        if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(false);
         mapWeb.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onCreateWindow(WebView view, boolean isDialog,
                                                      boolean isUserGesture, android.os.Message resultMsg) {
@@ -1473,7 +1473,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (mapWeb != null) {
             try {
                 // Keep Chromium's disk cache so reopening the card does not re-buffer every tile.
+                mapWeb.loadUrl("about:blank");
                 mapWeb.stopLoading();
+                mapWeb.clearHistory();
                 mapWeb.onPause();
                 mapWeb.destroy();
             } catch (Throwable ignored) {}

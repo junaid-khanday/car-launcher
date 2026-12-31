@@ -105,7 +105,7 @@ final class MediaHub {
         if (b == null) b = active.getMetadata().getBitmap(android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON);
         if (b == null || b.getWidth() < 1 || b.getHeight() < 1) { artSource = null; artScaled = null; return null; }
         if (b == artSource) return artScaled;
-        int max = 360; // sharp video thumbnail inside the card, still compact (~200-350 KB max)
+        int max = 240; // crisp inside the card while using < half the RAM on 500MB head units
         float scale = Math.min(1f, (float) max / Math.max(b.getWidth(), b.getHeight()));
         artScaled = scale < 1f
                 ? Bitmap.createScaledBitmap(b, Math.max(1, (int) (b.getWidth() * scale)),

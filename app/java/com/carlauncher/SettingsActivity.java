@@ -132,8 +132,18 @@ public final class SettingsActivity extends Activity {
             Prefs.setBool(this, Prefs.MEDIA_ART, !Prefs.bool(this, Prefs.MEDIA_ART, true));
             rebuild();
         });
+        row("Car model / preset", "Applies car name, shape, mileage, max speed (Swift specs etc.)", carPresetLabel(), v -> chooseCarPreset());
         row("Car shape", null, niceShape(), v -> chooseShape());
         row("Car colour", null, colourName(), v -> chooseColour());
+        row("Mileage (km/l)", "Used on cluster display (real spec value)", mileageLabel(), v -> editMileage());
+        row("Max speed (km/h)", "Used for dial/gear reference", maxSpeedLabel(), v -> editMaxSpeed());
+        row("Tank capacity (L)", "For real range calculation", tankLabel(), v -> editTank());
+        row("Fuel left (L)", "Current fuel in tank (set from your car)", fuelLeftLabel(), v -> editFuelLeft());
+        row("Odometer (km)", "Set total ODO to match your car", odoLabel(), v -> editOdo());
+        row("Trip A (km)", "Manual Trip A value", tripALabel(), v -> editTripA());
+        row("Trip B (km)", "Manual Trip B value", tripBLabel(), v -> editTripB());
+        row("Manual avg speed (km/h)", "0 = auto calculate from GPS", avgLabel(), v -> editAvg());
+        row("Next refuel at ODO (km)", "0 = unset; shows km left to refuel", nextRefuelLabel(), v -> editNextRefuel());
         row("Custom car photo", "Plain background removed automatically", "Choose / clear", v -> pickCarPhoto());
 
         // ---- Welcome sound ----
@@ -460,6 +470,102 @@ public final class SettingsActivity extends Activity {
                 rebuild();
             }
         }
+    }
+
+    private String carPresetLabel() {
+        CarPresets.Preset p = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+        return p.name;
+    }
+    private String mileageLabel() {
+        CarPresets.Preset p = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+        float v = Prefs.flt(this, Prefs.CAR_MILEAGE, p.mileageKmpl);
+        return v > 0 ? String.format(java.util.Locale.US, "%.1f km/l", v) : "Not set";
+    }
+    private String maxSpeedLabel() {
+        CarPresets.Preset p = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+        int v = Prefs.integer(this, Prefs.CAR_MAX_SPEED, p.maxSpeedKmh);
+        return v > 0 ? (v + " km/h") : "Not set";
+    }
+    private void chooseCarPreset() {
+        final CarPresets.Preset[] list = CarPresets.ALL;
+        String[] labels = new String[list.length];
+        int cur = 0; String curId = Prefs.str(this, Prefs.CAR_MODEL, "swift");
+        for (int i = 0; i < list.length; i++) {
+            CarPresets.Preset p = list[i];
+            labels[i] = p.name + (p.mileageKmpl > 0 ? ("  (" + p.mileageKmpl + " km/l, " + p.maxSpeedKmh + " km/h)") : "");
+            if (p.id.equals(curId)) cur = i;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Select car model").setSingleChoiceItems(labels, cur, (d, w) -> {
+            CarPresets.apply(SettingsActivity.this, list[w]);
+            d.dismiss(); rebuild();
+        }).setNegativeButton("Cancel", null).show();
+    }
+    private void editMileage() {
+        final EditText et = new EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        CarPresets.Preset p = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+        float v = Prefs.flt(this, Prefs.CAR_MILEAGE, p.mileageKmpl);
+        et.setText(v > 0 ? String.valueOf(v) : "");
+        new android.app.AlertDialog.Builder(this).setTitle("Mileage (km/l)").setView(et)
+            .setPositiveButton("Save", (d, w) -> {
+                try { float nv = Float.parseFloat(et.getText().toString().trim()); if (nv > 0) Prefs.setFlt(SettingsActivity.this, Prefs.CAR_MILEAGE, nv); } catch (Exception ignored) {}
+                rebuild();
+            }).setNegativeButton("Cancel", null).show();
+    }
+    private void editMaxSpeed() {
+        final EditText et = new EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        CarPresets.Preset p = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
+        int v = Prefs.integer(this, Prefs.CAR_MAX_SPEED, p.maxSpeedKmh);
+        et.setText(v > 0 ? String.valueOf(v) : "");
+        new android.app.AlertDialog.Builder(this).setTitle("Max speed (km/h)").setView(et)
+            .setPositiveButton("Save", (d, w) -> {
+                try { int nv = Integer.parseInt(et.getText().toString().trim()); if (nv > 0) Prefs.setInt(SettingsActivity.this, Prefs.CAR_MAX_SPEED, nv); } catch (Exception ignored) {}
+                rebuild();
+            }).setNegativeButton("Cancel", null).show();
+    }
+
+    private String tankLabel() { float v = Prefs.flt(this, Prefs.CAR_TANK_L, 0f); return v > 0 ? String.format(java.util.Locale.US, "%.1f L", v) : "Not set"; }
+    private String fuelLeftLabel() { float v = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f); return v > 0 ? String.format(java.util.Locale.US, "%.1f L", v) : "Not set"; }
+    private String odoLabel() { return String.format(java.util.Locale.US, "%.1f km", TripTracker.shared(this).odoKm()); }
+    private String tripALabel() { return String.format(java.util.Locale.US, "%.1f km", TripTracker.shared(this).tripAKm()); }
+    private String tripBLabel() { return String.format(java.util.Locale.US, "%.1f km", TripTracker.shared(this).tripBKm()); }
+    private String avgLabel() { float v = Prefs.flt(this, Prefs.CAR_AVG_MANUAL, 0f); return v > 0 ? String.format(java.util.Locale.US, "%.1f km/h (manual)", v) : "Auto (GPS)"; }
+    private String nextRefuelLabel() { float v = Prefs.flt(this, Prefs.CAR_NEXT_REFUEL_KM, 0f); return v > 0 ? String.format(java.util.Locale.US, "%.0f km (ODO)", v) : "Not set"; }
+
+    private void editTank() { editFloatPref("Tank capacity (L)", Prefs.CAR_TANK_L, 0f); }
+    private void editFuelLeft() { editFloatPref("Fuel left (L)", Prefs.CAR_FUEL_L, 0f); }
+    private void editAvg() { editFloatPref("Manual avg speed (km/h, 0=auto)", Prefs.CAR_AVG_MANUAL, 0f); }
+    private void editNextRefuel() { editFloatPref("Next refuel at ODO (km, 0=unset)", Prefs.CAR_NEXT_REFUEL_KM, 0f); }
+    private void editOdo() {
+        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).odoKm()));
+        new android.app.AlertDialog.Builder(this).setTitle("Set odometer (km)").setView(et)
+            .setPositiveButton("Save", (d,w)->{ try { TripTracker.shared(this).setOdoKm(Float.parseFloat(et.getText().toString().trim())); } catch(Exception ignored){} rebuild(); })
+            .setNegativeButton("Cancel", null).show();
+    }
+    private void editTripA() {
+        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).tripAKm()));
+        new android.app.AlertDialog.Builder(this).setTitle("Set Trip A (km)").setView(et)
+            .setPositiveButton("Save", (d,w)->{ try { TripTracker.shared(this).setTripAKm(Float.parseFloat(et.getText().toString().trim())); } catch(Exception ignored){} rebuild(); })
+            .setNeutralButton("Reset", (d,w)->{ TripTracker.shared(this).resetTripA(); rebuild(); })
+            .setNegativeButton("Cancel", null).show();
+    }
+    private void editTripB() {
+        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).tripBKm()));
+        new android.app.AlertDialog.Builder(this).setTitle("Set Trip B (km)").setView(et)
+            .setPositiveButton("Save", (d,w)->{ try { TripTracker.shared(this).setTripBKm(Float.parseFloat(et.getText().toString().trim())); } catch(Exception ignored){} rebuild(); })
+            .setNeutralButton("Reset", (d,w)->{ TripTracker.shared(this).resetTripB(); rebuild(); })
+            .setNegativeButton("Cancel", null).show();
+    }
+    private void editFloatPref(String title, String key, float def) {
+        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        float v = Prefs.flt(this, key, def); et.setText(v > 0 ? String.valueOf(v) : "");
+        new android.app.AlertDialog.Builder(this).setTitle(title).setView(et)
+            .setPositiveButton("Save", (d,w)->{ try { float nv = Float.parseFloat(et.getText().toString().trim()); Prefs.setFlt(SettingsActivity.this, key, Math.max(0f, nv)); } catch(Exception ignored){} rebuild(); })
+            .setNegativeButton("Cancel", null).show();
     }
 
     private void chooseMapsApp() {

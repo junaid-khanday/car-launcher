@@ -63,6 +63,8 @@
             android:configChanges="orientation|screenSize|uiMode" />
         <activity android:name=".EngineActivity" android:exported="false"
             android:configChanges="orientation|screenSize|uiMode" />
+        <activity android:name=".OdoEditorActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|uiMode" />
         <activity android:name=".SetupActivity" android:exported="false"
             android:configChanges="orientation|screenSize|uiMode" />
         <activity android:name=".DiagnosticsActivity" android:exported="false"

@@ -5,6 +5,12 @@ import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /** GPS speed and trip computer. Resets automatically when the head unit has been off >30 min. */
 final class TripTracker implements LocationListener {
@@ -15,7 +21,7 @@ final class TripTracker implements LocationListener {
     private final LocationManager lm;
     private boolean running, activityActive, serviceActive;
     private long lastPersistMs;
-    private final java.text.SimpleDateFormat dayKeyFmt = new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US);
+    private final SimpleDateFormat dayKeyFmt = new SimpleDateFormat("yyyyMMdd", Locale.US);
 
     static synchronized TripTracker shared(Context c) {
         if (shared == null) shared = new TripTracker(c.getApplicationContext());
@@ -36,6 +42,15 @@ final class TripTracker implements LocationListener {
     private float smoothSpeedMps;
     private long lastSmoothMs;
 
+    // Demo/simulation
+    private final Handler simHandler = new Handler(Looper.getMainLooper());
+    private Runnable simRunnable;
+    private boolean simRunning;
+    private float simRemainingKm;
+    private float simMinKmh = 40f;
+    private float simMaxKmh = 80f;
+    private float simPhase = 0f;
+
     TripTracker(Context c) {
         appCtx = c.getApplicationContext();
         lm = (LocationManager) appCtx.getSystemService(Context.LOCATION_SERVICE);
@@ -44,37 +59,30 @@ final class TripTracker implements LocationListener {
     void start() {
         activityActive = true;
         if (running || lm == null) return;
-        long now = System.currentTimeMillis();
-        if (pauseStartMs > 0 && now - pauseStartMs > RESET_AFTER_MS) reset();
-        pauseStartMs = 0;
         try {
             if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 800, 0, this);
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 2f, this);
+                running = true;
+            } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000, 5f, this);
+                running = true;
             }
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1500, 0, this);
-            }
-            Location gps = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-            if (gps != null) onLocationChanged(gps);
-        } catch (SecurityException ignored) {
-        }
-        running = true;
+        } catch (SecurityException ignored) {}
     }
 
     void stop() {
         activityActive = false;
-        if (serviceActive || !running) return;
+        if (!running || serviceActive || lm == null) return;
         try { lm.removeUpdates(this); } catch (Exception ignored) {}
         running = false;
         pauseStartMs = System.currentTimeMillis();
+        lastPersistMs = pauseStartMs;
+        Prefs.setLng(appCtx, Prefs.PARKING_START, pauseStartMs);
     }
 
     void reset() {
-        tripMeters = 0;
-        maxSpeedMps = 0;
-        driveMs = 0;
-        smoothSpeedMps = 0;
-        lastSmoothMs = 0;
+        tripMeters = 0; maxSpeedMps = 0; driveMs = 0; pauseStartMs = 0;
+        speedMps = 0; smoothSpeedMps = 0; lastSmoothMs = 0;
     }
 
     void resetAllDistance() {
@@ -83,8 +91,9 @@ final class TripTracker implements LocationListener {
         Prefs.setFlt(appCtx, Prefs.TRIP_A_M, 0f);
         Prefs.setFlt(appCtx, Prefs.TRIP_B_M, 0f);
         Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, 0f);
+        // clear day keys best-effort for recent window
         java.util.Calendar cal = java.util.Calendar.getInstance();
-        for (int i = 0; i < 14; i++) {
+        for (int i = 0; i < 400; i++) {
             Prefs.setFlt(appCtx, Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(cal.getTime()), 0f);
             cal.add(java.util.Calendar.DAY_OF_YEAR, -1);
         }
@@ -94,19 +103,57 @@ final class TripTracker implements LocationListener {
     void resetTripB() { Prefs.setFlt(appCtx, Prefs.TRIP_B_M, 0f); }
     float tripAKm() { return Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) / 1000f; }
     float tripBKm() { return Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) / 1000f; }
+    void setTripAKm(float km) { Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Math.max(0f, km) * 1000f); }
+    void setTripBKm(float km) { Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Math.max(0f, km) * 1000f); }
     float odoKm() { return (Prefs.flt(appCtx, Prefs.ODO_OFFSET_M, 0f) + Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)) / 1000f; }
     void setOdoKm(float km) {
         float base = Math.max(0f, km) * 1000f;
         Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, Math.max(0f, base - Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)));
     }
 
+    private void consumeFuelForDistance(float distMeters) {
+        if (distMeters <= 0f) return;
+        float mileage = Prefs.flt(appCtx, Prefs.CAR_MILEAGE, 0f);
+        if (mileage <= 0f) {
+            CarPresets.Preset p = CarPresets.get(Prefs.str(appCtx, Prefs.CAR_MODEL, "swift"));
+            mileage = p.mileageKmpl > 0 ? p.mileageKmpl : 0f;
+        }
+        if (mileage <= 0f) return;
+        float fuel = Prefs.flt(appCtx, Prefs.CAR_FUEL_L, 0f);
+        if (fuel <= 0f) return;
+        float used = (distMeters / 1000f) / mileage;
+        Prefs.setFlt(appCtx, Prefs.CAR_FUEL_L, Math.max(0f, fuel - used));
+    }
+
+    /** Debug/simulation: add driven distance/time as if GPS tracked it. */
+    void addDrive(float km, float minutes, float speedKmh) {
+        if (km <= 0f || minutes <= 0f) return;
+        float dist = km * 1000f;
+        long ms = (long) (minutes * 60000f);
+        tripMeters += dist;
+        driveMs += ms;
+        String key = Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new Date());
+        Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + dist);
+        Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
+        Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
+        Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
+        consumeFuelForDistance(dist);
+        if (speedKmh > 0f) {
+            speedMps = speedKmh / 3.6f;
+            smoothSpeedMps = speedMps;
+            maxSpeedMps = Math.max(maxSpeedMps, speedMps);
+            lastUpdateMs = System.currentTimeMillis();
+        }
+    }
+
     boolean hasFix() { return lastUpdateMs > 0 && System.currentTimeMillis() - lastUpdateMs < 15000; }
+    private boolean speedFresh() { return lastUpdateMs > 0 && System.currentTimeMillis() - lastUpdateMs < 8000; }
 
     /** Speed in km/h (always stored internally in km/h for the speed limit comparison). */
-    float speedKmh() { return speedMps * 3.6f; }
+    float speedKmh() { return speedFresh() ? speedMps * 3.6f : 0f; }
     float tripKm() { return (float) (tripMeters / 1000.0); }
     float todayKm() {
-        return Prefs.flt(appCtx, Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new java.util.Date()), 0f) / 1000f;
+        return Prefs.flt(appCtx, Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new Date()), 0f) / 1000f;
     }
     float last7DaysKm() {
         float sumM = 0f;
@@ -119,7 +166,12 @@ final class TripTracker implements LocationListener {
     }
     float totalKm() { return Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) / 1000f; }
     float maxKmh() { return maxSpeedMps * 3.6f; }
-    float avgKmh() { return driveMs > 1000 ? (float) (tripMeters / (driveMs / 3600000.0)) : 0; }
+    float avgKmh() {
+        if (driveMs < 1000 || tripMeters < 1) return 0f;
+        double kmh = (tripMeters / 1000.0) / (driveMs / 3600000.0);
+        if (kmh < 0 || kmh > 240) return 0f;
+        return (float) kmh;
+    }
     long driveMinutes() { return driveMs / 60000; }
     long locationTime() { return last == null ? 0 : last.getTime(); }
     double latitude() { return last == null ? 0 : last.getLatitude(); }
@@ -130,30 +182,40 @@ final class TripTracker implements LocationListener {
         if (loc == null) return;
         long now = System.currentTimeMillis();
         if (last != null) {
-            long dt = now - last.getTime();
+            long dtLoc = loc.getTime() - last.getTime();
+            long dtWall = now - lastUpdateMs;
+            long dt = (dtLoc > 200 && dtLoc < 10000) ? dtLoc : dtWall;
             if (dt > 0 && dt < 10000) {
                 float dist = last.distanceTo(loc);
                 // Reject implausible GPS jumps
                 if (dist < 500) {
-                    tripMeters += dist;
-                    driveMs += dt;
-                    if (dist > 0.5f) {
-                        String key = Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new java.util.Date(now));
-                        Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + dist);
-                        Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
-                        Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
-                        Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
-                        lastPersistMs = now;
+                    float instMps = dist / (dt / 1000f);
+                    if (instMps <= 80f) { // ignore impossible spikes
+                        tripMeters += dist;
+                        if (dist > 0.5f || instMps > 0.8f) driveMs += dt;
+                        if (dist > 0.5f) {
+                            String key = Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new Date(now));
+                            Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + dist);
+                            Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
+                            Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
+                            Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
+                            consumeFuelForDistance(dist);
+                            lastPersistMs = now;
+                        }
                     }
                 }
             }
         }
+        long prevUpdateMs = lastUpdateMs;
         lastUpdateMs = now;
         if (loc.hasSpeed()) {
             speedMps = Math.max(0, loc.getSpeed());
         } else if (last != null) {
             float d = last.distanceTo(loc);
-            long dt = Math.max(1, now - last.getTime());
+            long dtLoc = loc.getTime() - last.getTime();
+            long dtWall = prevUpdateMs > 0 ? (now - prevUpdateMs) : 1000;
+            long dt = (dtLoc > 200 && dtLoc < 10000) ? dtLoc : dtWall;
+            if (dt <= 0 || dt > 10000) dt = 1000;
             speedMps = Math.max(0, Math.min(80f, d / (dt / 1000f)));
         } else {
             speedMps = 0;
@@ -173,10 +235,58 @@ final class TripTracker implements LocationListener {
     }
 
     /** Smoothed speed for UI (km/h). */
-    float displaySpeedKmh() { return smoothSpeedMps * 3.6f; }
+    float displaySpeedKmh() { return speedFresh() ? smoothSpeedMps * 3.6f : 0f; }
     float displayAvgKmh() { return avgKmh(); }
 
     @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
     @Override public void onProviderEnabled(String provider) {}
     @Override public void onProviderDisabled(String provider) {}
+
+    // ---- Demo/simulation (for emulator/testing real-time cluster behavior) ----
+    void startSimulation(float totalKm, float minKmh, float maxKmh) { startSimulation(totalKm, minKmh, maxKmh, 60f); }
+    void startSimulation(float totalKm, float minKmh, float maxKmh, float timeScale) {
+        stopSimulation();
+        simRemainingKm = Math.max(0f, totalKm);
+        simMinKmh = Math.max(5f, minKmh);
+        simMaxKmh = Math.max(simMinKmh, maxKmh);
+        simPhase = 0f;
+        simRunning = true;
+        final float scale = Math.max(1f, timeScale);
+        simRunnable = new Runnable() {
+            @Override public void run() {
+                if (!simRunning) return;
+                if (simRemainingKm <= 0.01f) { stopSimulation(); return; }
+                float mileage = Prefs.flt(appCtx, Prefs.CAR_MILEAGE, 0f);
+                if (mileage <= 0f) { CarPresets.Preset p = CarPresets.get(Prefs.str(appCtx, Prefs.CAR_MODEL, "swift")); mileage = p.mileageKmpl; }
+                float fuel = Prefs.flt(appCtx, Prefs.CAR_FUEL_L, 0f);
+                if (fuel <= 0.01f || mileage <= 0f) { stopSimulation(); return; }
+                simPhase += 0.18f;
+                float wave = (float) (Math.sin(simPhase) * 0.5f + 0.5f);
+                float speed = simMinKmh + (simMaxKmh - simMinKmh) * wave;
+                float dtMinReal = 1f / 60f;
+                float simMinutes = dtMinReal * scale;
+                float km = speed * (simMinutes / 60f);
+                float maxKmByFuel = fuel * mileage;
+                if (km > maxKmByFuel) km = maxKmByFuel;
+                if (km > simRemainingKm) km = simRemainingKm;
+                if (km <= 0.0001f) { stopSimulation(); return; }
+                float actualMinutes = (km / speed) * 60f;
+                addDrive(km, actualMinutes, speed);
+                simRemainingKm -= km;
+                simHandler.postDelayed(this, 1000);
+            }
+        };
+        simHandler.post(simRunnable);
+    }
+
+    void stopSimulation() {
+        simRunning = false;
+        if (simRunnable != null) simHandler.removeCallbacks(simRunnable);
+        simRunnable = null;
+        speedMps = 0f;
+        smoothSpeedMps = 0f;
+        lastUpdateMs = System.currentTimeMillis();
+    }
+
+    boolean isSimRunning() { return simRunning; }
 }

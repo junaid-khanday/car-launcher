@@ -114,6 +114,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         ObdClient.start(this);
         DriveService.sync(this);
         Welcome.maybe(this);
+        handleSimIntent(getIntent());
         if (!Prefs.bool(this, Prefs.SETUP_SEEN, false)) {
             Prefs.setBool(this, Prefs.SETUP_SEEN, true);
             startActivity(new Intent(this, SetupActivity.class));
@@ -189,10 +190,49 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        handleSimIntent(intent);
         view.closeDrawer();
         view.onResume();
     }
 
+    private void handleSimIntent(Intent i) {
+        if (i == null || trip == null) return;
+        boolean changed = false;
+        if (i.hasExtra("set_odo_km")) { trip.setOdoKm(i.getFloatExtra("set_odo_km", trip.odoKm())); changed = true; }
+        if (i.hasExtra("set_trip_a_km")) { trip.setTripAKm(i.getFloatExtra("set_trip_a_km", trip.tripAKm())); changed = true; }
+        if (i.hasExtra("set_trip_b_km")) { trip.setTripBKm(i.getFloatExtra("set_trip_b_km", trip.tripBKm())); changed = true; }
+        if (i.hasExtra("reset_trip_a")) { trip.resetTripA(); changed = true; }
+        if (i.hasExtra("reset_trip_b")) { trip.resetTripB(); changed = true; }
+        changed = setF(i, "set_fuel_l", Prefs.CAR_FUEL_L) || changed;
+        changed = setF(i, "set_tank_l", Prefs.CAR_TANK_L) || changed;
+        changed = setF(i, "set_mileage", Prefs.CAR_MILEAGE) || changed;
+        changed = setF(i, "set_avg", Prefs.CAR_AVG_MANUAL) || changed;
+        changed = setF(i, "set_next_refuel_km", Prefs.CAR_NEXT_REFUEL_KM) || changed;
+        if (i.hasExtra("set_model")) { String m = i.getStringExtra("set_model"); if (m != null) { CarPresets.apply(this, CarPresets.get(m)); changed = true; } }
+        if (i.hasExtra("add_drive_km")) {
+            float km = i.getFloatExtra("add_drive_km", 0f);
+            float mins = i.getFloatExtra("drive_minutes", km > 0 ? (km / 50f) * 60f : 0f);
+            float speed = i.getFloatExtra("drive_speed_kmh", mins > 0 ? (km / (mins / 60f)) : 0f);
+            trip.addDrive(km, mins, speed);
+            changed = true;
+        }
+        if (i.hasExtra("start_sim_km")) {
+            float km = i.getFloatExtra("start_sim_km", 0f);
+            float min = i.getFloatExtra("sim_min_kmh", 40f);
+            float max = i.getFloatExtra("sim_max_kmh", 80f);
+            trip.startSimulation(km, min, max);
+            Toast.makeText(this, "Simulation started", Toast.LENGTH_SHORT).show();
+            changed = true;
+        }
+        if (i.hasExtra("stop_sim")) { trip.stopSimulation(); Toast.makeText(this, "Simulation stopped", Toast.LENGTH_SHORT).show(); changed = true; }
+        if (changed && view != null) view.invalidate();
+    }
+    private boolean setF(Intent i, String extra, String key) {
+        if (!i.hasExtra(extra)) return false;
+        Prefs.setFlt(this, key, i.getFloatExtra(extra, 0f));
+        return true;
+    }
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         if (req == REQ_LOCATION) view.onResume();
     }
@@ -1360,6 +1400,95 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override public void openSettings() { startActivity(new Intent(this, SettingsActivity.class)); }
     @Override public void openEngine() { startActivity(new Intent(this, EngineActivity.class)); }
+
+    @Override public void openOdoEditor() {
+        startActivity(new Intent(this, OdoEditorActivity.class));
+    }
+
+    private void editOneFloat(String title, float current, boolean allowZero, final FloatConsumer apply) {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(String.format(java.util.Locale.US, "%.1f", current));
+        et.setSelection(et.getText().length());
+        new android.app.AlertDialog.Builder(this).setTitle(title).setView(pad(et))
+                .setPositiveButton("Save", (d, w) -> {
+                    try {
+                        float v = Float.parseFloat(et.getText().toString().trim());
+                        if (!allowZero && v < 0) v = 0;
+                        apply.accept(v);
+                        if (view != null) view.invalidate();
+                        toast("Saved");
+                    } catch (Exception ignored) { toast("Invalid value"); }
+                    openOdoEditor();
+                })
+                .setNegativeButton("Cancel", (d,w) -> openOdoEditor())
+                .show();
+    }
+
+    private void editOnePrefFloat(String title, final String key, float def) {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        float cur = Prefs.flt(this, key, def);
+        if (cur > 0 || def == 0f) et.setText(cur > 0 ? String.format(java.util.Locale.US, "%.1f", cur) : "");
+        et.setSelection(et.getText().length());
+        new android.app.AlertDialog.Builder(this).setTitle(title).setView(pad(et))
+                .setPositiveButton("Save", (d, w) -> {
+                    try {
+                        String s = et.getText().toString().trim();
+                        float v = s.isEmpty() ? 0f : Float.parseFloat(s);
+                        Prefs.setFlt(this, key, Math.max(0f, v));
+                        if (view != null) view.invalidate();
+                        toast("Saved");
+                    } catch (Exception ignored) { toast("Invalid value"); }
+                    openOdoEditor();
+                })
+                .setNegativeButton("Cancel", (d,w) -> openOdoEditor())
+                .show();
+    }
+
+    private android.view.View pad(android.widget.EditText et) {
+        android.widget.FrameLayout f = new android.widget.FrameLayout(this);
+        int p = (int) dp(16);
+        f.setPadding(p, p/2, p, 0);
+        f.addView(et);
+        return f;
+    }
+    private void toast(String s) { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show(); }
+    private String fmtPrefLabel(String key, String fallback) {
+        float v = Prefs.flt(this, key, 0f);
+        return v > 0 ? String.format(java.util.Locale.US, "%.1f", v) : fallback;
+    }
+
+    private interface FloatConsumer { void accept(float v); }
+    private android.widget.EditText addNumField(android.widget.LinearLayout box, String label, String value) {
+        android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText(label);
+        tv.setTextSize(12);
+        tv.setPadding(0, (int) dp(6), 0, (int) dp(2));
+        box.addView(tv);
+        android.widget.EditText et = new android.widget.EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(value == null ? "" : value);
+        box.addView(et);
+        return et;
+    }
+    private String fmtPrefFloat(String key) {
+        float v = Prefs.flt(this, key, 0f);
+        return v > 0 ? String.format(java.util.Locale.US, "%.1f", v) : "";
+    }
+    private void saveFloatPref(String key, android.widget.EditText et) {
+        try {
+            String s = et.getText().toString().trim();
+            if (s.isEmpty()) { Prefs.setFlt(this, key, 0f); return; }
+            Prefs.setFlt(this, key, Math.max(0f, Float.parseFloat(s)));
+        } catch (Exception ignored) {}
+    }
+    private void applyFloat(android.widget.EditText et, FloatConsumer c) {
+        try {
+            String s = et.getText().toString().trim();
+            if (!s.isEmpty()) c.accept(Float.parseFloat(s));
+        } catch (Exception ignored) {}
+    }
 
     @Override public void stockHome() {
         Intent home = Apps.stockHome(this);

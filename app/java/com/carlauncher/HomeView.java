@@ -50,6 +50,7 @@ final class HomeView extends View {
         void openInCardMap(String destOrQuery);
         boolean isInCardMapOpen();
         void onOverlayVisibilityChanged();
+        void openOdoEditor();
     }
 
     private static final int HIT_GAUGE = 1,
@@ -62,7 +63,8 @@ final class HomeView extends View {
             HIT_ICON_BASE = 60, // 0..5 -> 60..65
             HIT_DRAWER_CAR = 80, HIT_DRAWER_ENGINE = 81, HIT_DRAWER_SETTINGS = 82,
             HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85,
-            HIT_CAR_CLOSE = 90, HIT_CAR_SHAPE_BASE = 91, HIT_CAR_COLOR_BASE = 100, HIT_CAR_PHOTO = 120;
+            HIT_CAR_CLOSE = 90, HIT_CAR_SHAPE_BASE = 91, HIT_CAR_COLOR_BASE = 100, HIT_CAR_PHOTO = 120,
+            HIT_CAR_PRESET_BASE = 130;
 
     private static final int QUICK_COUNT = 6; // Videos, Music, Radio, Bluetooth, Light/Dark, All apps
     private static final String[] SHAPE_KEYS = {"hatch", "suv", "sedan", "coupe"};
@@ -109,6 +111,7 @@ final class HomeView extends View {
     private final RectF carCloseRect = new RectF();
     private final RectF[] carShapeRects = new RectF[4];
     private final RectF[] carColorRects = new RectF[8];
+    private final RectF[] carPresetRects = new RectF[4];
     private final RectF carPhotoRect = new RectF();
 
     private Apps.Resolved[] tiles = new Apps.Resolved[Apps.SLOT_COUNT];
@@ -150,7 +153,7 @@ final class HomeView extends View {
             pressed = -1;
             try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
             if (t == HIT_GAUGE) {
-                showQuickMenu();
+                actions.openOdoEditor();
             } else if (t == HIT_MAP) {
                 Intent m = Shortcuts.maps(c);
                 if (m != null) actions.launch(m);
@@ -188,6 +191,7 @@ final class HomeView extends View {
         for (int i = 0; i < 5; i++) drawerBtns[i] = new RectF();
         for (int i = 0; i < 4; i++) carShapeRects[i] = new RectF();
         for (int i = 0; i < 8; i++) carColorRects[i] = new RectF();
+        for (int i = 0; i < 4; i++) carPresetRects[i] = new RectF();
 
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeCap(Paint.Cap.ROUND);
@@ -812,7 +816,13 @@ final class HomeView extends View {
         text.setTypeface(boldFace);
         text.setTextSize(dp(30));
         text.setColor(fg);
-        cv.drawText("Your car", panel.left + dp(24), panel.top + headH * 0.65f, text);
+        cv.drawText("Your car", panel.left + dp(24), panel.top + headH * 0.50f, text);
+        CarPresets.Preset preset = CarPresets.get(Prefs.str(c, Prefs.CAR_MODEL, "swift"));
+        text.setTypeface(medFace);
+        text.setTextSize(dp(12));
+        text.setColor(sub);
+        cv.drawText(CarPresets.displayName(c) + "  |  " + String.format(java.util.Locale.US, "%.1f km/l", Prefs.flt(c, Prefs.CAR_MILEAGE, preset.mileageKmpl))
+                + "  |  " + Prefs.integer(c, Prefs.CAR_MAX_SPEED, preset.maxSpeedKmh) + " km/h max", panel.left + dp(24), panel.top + headH * 0.82f, text);
         drawCloseIcon(cv, carCloseRect.centerX(), carCloseRect.centerY(), dp(24), accent);
 
         String curShape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
@@ -846,28 +856,58 @@ final class HomeView extends View {
         }
 
         float colorTop = shapeTop + shapeH;
-        float colorH = (panel.height() - headH) * 0.32f;
+        float colorH = (panel.height() - headH) * 0.24f;
         paint.setColor(divider);
         cv.drawLine(panel.left, colorTop, panel.right, colorTop, paint);
         float cw = panel.width() / 8f;
         for (int i = 0; i < 8; i++) {
             carColorRects[i].set(panel.left + i * cw, colorTop, panel.left + (i + 1) * cw, colorTop + colorH);
-            float cr = Math.min(dp(22), Math.min(cw, colorH) * 0.28f);
+            float cr = Math.min(dp(18), Math.min(cw, colorH) * 0.28f);
             paint.setColor(CarArt.COLORS[i]);
             cv.drawCircle(carColorRects[i].centerX(), colorTop + colorH * 0.42f, cr, paint);
             text.setTextAlign(Paint.Align.CENTER);
             text.setTypeface(medFace);
-            text.setTextSize(dp(12));
+            text.setTextSize(dp(11));
             text.setColor(sub);
-            cv.drawText(COLOR_LABELS[i], carColorRects[i].centerX(), colorTop + colorH * 0.78f, text);
+            cv.drawText(COLOR_LABELS[i], carColorRects[i].centerX(), colorTop + colorH * 0.80f, text);
             if (CarArt.COLORS[i] == curColor) {
                 paint.setColor(accent);
-                cv.drawRect(carColorRects[i].centerX() - dp(18), colorTop + colorH - dp(8),
-                        carColorRects[i].centerX() + dp(18), colorTop + colorH - dp(4), paint);
+                cv.drawRect(carColorRects[i].centerX() - dp(16), colorTop + colorH - dp(6),
+                        carColorRects[i].centerX() + dp(16), colorTop + colorH - dp(2), paint);
             }
         }
 
-        float photoTop = colorTop + colorH;
+        float presetTop = colorTop + colorH;
+        float presetH = (panel.height() - headH) * 0.14f;
+        paint.setColor(divider);
+        cv.drawLine(panel.left, presetTop, panel.right, presetTop, paint);
+        String[] presetIds = {"swift","baleno","brezza","custom"};
+        String[] presetLabels = {"Swift","Baleno","Brezza","Custom"};
+        String curModel = Prefs.str(c, Prefs.CAR_MODEL, "swift");
+        float pw = panel.width() / 4f;
+        for (int i = 0; i < 4; i++) {
+            carPresetRects[i].set(panel.left + i * pw, presetTop, panel.left + (i + 1) * pw, presetTop + presetH);
+            boolean sel = presetIds[i].equals(curModel);
+            if (pressed == HIT_CAR_PRESET_BASE + i) drawRound(cv, carPresetRects[i], dp(8), pressBg);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTypeface(boldFace);
+            text.setTextSize(dp(14));
+            text.setColor(sel ? accent : fg);
+            cv.drawText(presetLabels[i], carPresetRects[i].centerX(), presetTop + presetH * 0.45f, text);
+            CarPresets.Preset pp = CarPresets.get(presetIds[i]);
+            text.setTypeface(medFace);
+            text.setTextSize(dp(10));
+            text.setColor(sub);
+            String spec = pp.mileageKmpl > 0 ? String.format(java.util.Locale.US, "%.1f km/l | %d km/h", pp.mileageKmpl, pp.maxSpeedKmh) : "set your own";
+            cv.drawText(spec, carPresetRects[i].centerX(), presetTop + presetH * 0.75f, text);
+            if (sel) {
+                paint.setColor(accent);
+                cv.drawRect(carPresetRects[i].centerX() - dp(24), presetTop + presetH - dp(4),
+                        carPresetRects[i].centerX() + dp(24), presetTop + presetH - dp(2), paint);
+            }
+        }
+
+        float photoTop = presetTop + presetH;
         carPhotoRect.set(panel.left, photoTop, panel.right, panel.bottom);
         paint.setColor(divider);
         cv.drawLine(panel.left, photoTop, panel.right, photoTop, paint);
@@ -1242,6 +1282,7 @@ final class HomeView extends View {
             if (carCloseRect.contains(x, y)) return HIT_CAR_CLOSE;
             for (int i = 0; i < 4; i++) if (carShapeRects[i].contains(x, y)) return HIT_CAR_SHAPE_BASE + i;
             for (int i = 0; i < 8; i++) if (carColorRects[i].contains(x, y)) return HIT_CAR_COLOR_BASE + i;
+            for (int i = 0; i < 4; i++) if (carPresetRects[i].contains(x, y)) return HIT_CAR_PRESET_BASE + i;
             if (carPhotoRect.contains(x, y)) return HIT_CAR_PHOTO;
             return -1;
         }
@@ -1325,10 +1366,22 @@ final class HomeView extends View {
             Prefs.setInt(c, Prefs.CAR_COLOR, CarArt.COLORS[t - HIT_CAR_COLOR_BASE]);
             return;
         }
+        if (t >= HIT_CAR_PRESET_BASE && t < HIT_CAR_PRESET_BASE + 4) {
+            String[] ids = {"swift","baleno","brezza","custom"};
+            int idx = t - HIT_CAR_PRESET_BASE;
+            if (idx >= 0 && idx < ids.length) {
+                CarPresets.apply(c, CarPresets.get(ids[idx]));
+                invalidate();
+                carPickerOpen = false;
+                actions.onOverlayVisibilityChanged();
+                actions.openOdoEditor(); // after choosing car, set values one by one
+            }
+            return;
+        }
         switch (t) {
             case HIT_GAUGE:
-                if (gauge.inIntro()) gauge.skipIntro();
-                else { carPickerOpen = true; actions.onOverlayVisibilityChanged(); }
+                if (gauge.inIntro()) { gauge.skipIntro(); break; }
+                carPickerOpen = true; actions.onOverlayVisibilityChanged();
                 break;
             case HIT_MAP:
                 actions.openInCardMap(null);

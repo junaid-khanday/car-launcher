@@ -4,6 +4,7 @@ D:\car-launcher\app\java\com\carlauncher\AppStoreActivity.java
 D:\car-launcher\app\java\com\carlauncher\BootReceiver.java
 D:\car-launcher\app\java\com\carlauncher\CarArt.java
 D:\car-launcher\app\java\com\carlauncher\CarGauge.java
+D:\car-launcher\app\java\com\carlauncher\CarPresets.java
 D:\car-launcher\app\java\com\carlauncher\DiagnosticsActivity.java
 D:\car-launcher\app\java\com\carlauncher\DriveService.java
 D:\car-launcher\app\java\com\carlauncher\EngineActivity.java
@@ -15,6 +16,7 @@ D:\car-launcher\app\java\com\carlauncher\MediaHub.java
 D:\car-launcher\app\java\com\carlauncher\MediaListenerService.java
 D:\car-launcher\app\java\com\carlauncher\NavVoice.java
 D:\car-launcher\app\java\com\carlauncher\ObdClient.java
+D:\car-launcher\app\java\com\carlauncher\OdoEditorActivity.java
 D:\car-launcher\app\java\com\carlauncher\Prefs.java
 D:\car-launcher\app\java\com\carlauncher\SettingsActivity.java
 D:\car-launcher\app\java\com\carlauncher\SetupActivity.java

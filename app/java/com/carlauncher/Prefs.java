@@ -44,6 +44,14 @@ final class Prefs {
     static final String CAR_SHAPE = "car_shape";        // sedan | suv | hatch | coupe | custom
     static final String CAR_COLOR = "car_color";        // 0xFFRRGGBB
     static final String CAR_IMAGE = "car_image";        // path to chosen photo inside filesDir
+    static final String CAR_MODEL = "car_model";        // preset id e.g. swift
+    static final String CAR_NAME = "car_name";          // custom display name
+    static final String CAR_MILEAGE = "car_mileage";    // km/l (display/reference)
+    static final String CAR_MAX_SPEED = "car_max_speed"; // km/h dial/gear reference
+    static final String CAR_TANK_L = "car_tank_l";      // tank capacity liters
+    static final String CAR_FUEL_L = "car_fuel_l";      // fuel left liters
+    static final String CAR_AVG_MANUAL = "car_avg_manual"; // manual avg km/h override (0=auto)
+    static final String CAR_NEXT_REFUEL_KM = "car_next_refuel_km"; // next refuel at odo km (0=unset)
     static final String INTRO = "intro";                // startup animation on/off
     static final String VOICE = "voice";                // 0=off | 1=tts | 2=custom | 3=chime
     static final String VOICE_WAIT = "voice_wait";      // seconds

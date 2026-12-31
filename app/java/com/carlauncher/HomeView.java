@@ -301,7 +301,18 @@ final class HomeView extends View {
         if (n != night || !brightnessSet) {
             night = n;
             brightnessSet = true;
-            actions.setBrightness(night ? Prefs.flt(c, Prefs.NIGHT_BRIGHTNESS, 0.72f) : 1f);
+            if (!night) {
+                actions.setBrightness(-1f); // follow device system brightness
+            } else {
+                float nightPref = Prefs.flt(c, Prefs.NIGHT_BRIGHTNESS, 0.72f);
+                float sys = 1f;
+                try {
+                    sys = android.provider.Settings.System.getInt(
+                            c.getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS, 255) / 255f;
+                } catch (Throwable ignored) {}
+                // Never override device brightness brighter than the user's current system setting
+                actions.setBrightness(nightPref >= 0.99f || sys <= nightPref ? -1f : nightPref);
+            }
         }
     }
 

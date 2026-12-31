@@ -1735,7 +1735,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override public void setBrightness(float brightness) {
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = Math.max(0.05f, Math.min(1f, brightness));
+        lp.screenBrightness = brightness < 0f
+                ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                : Math.max(0.05f, Math.min(1f, brightness));
         getWindow().setAttributes(lp);
     }
 

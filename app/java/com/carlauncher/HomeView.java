@@ -53,6 +53,7 @@ final class HomeView extends View {
         void openInCardVideo();
         boolean isInCardVideoOpen();
         void openInCardMap(String destOrQuery);
+        void openFullMap(String destOrQuery);
         boolean isInCardMapOpen();
         boolean isRouteActive();
         float bearingDeg();
@@ -1554,12 +1555,12 @@ final class HomeView extends View {
                 break;
             }
             case HIT_UTIL_TOP:
-                if (trip.speedKmh() > 2f) launchSearch("petrol station");
+                if (trip.speedKmh() > 2f) actions.openFullMap("search:petrol station");
                 else toggleParkingTimer();
                 break;
             case HIT_UTIL_BOT:
                 if (trip.speedKmh() > 2f) launchSearch("parking");
-                else launchSearch("petrol station");
+                else actions.openFullMap("search:petrol station");
                 break;
             case HIT_MEDIA_PREV: media.prev(); break;
             case HIT_MEDIA_PLAY: media.playPause(); break;

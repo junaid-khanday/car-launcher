@@ -1227,6 +1227,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    @Override public void openFullMap(String destOrQuery) {
+        openInCardMap(destOrQuery);
+        if (mapOpen && !mapFullscreen) toggleMapFullscreen();
+    }
+
     @Override public void openInCardMap(String destOrQuery) {
         if (!Prefs.internetAvailable(this)) {
             Toast.makeText(this, "Offline build ÃŽâ€œÃƒâ€¡ÃƒÂ¶ internet disabled", Toast.LENGTH_SHORT).show();

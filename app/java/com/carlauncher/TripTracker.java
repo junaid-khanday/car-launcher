@@ -42,6 +42,8 @@ final class TripTracker implements LocationListener {
     private float smoothSpeedMps;
     private long lastSmoothMs;
     private float bearingDeg = -1f;
+    private float liveAvgMileage = 0f;
+    private float lastBaseMileage = -1f;
 
     // Demo/simulation
     private final Handler simHandler = new Handler(Looper.getMainLooper());
@@ -111,17 +113,47 @@ final class TripTracker implements LocationListener {
         Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, Math.max(0f, base - Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)));
     }
 
-    private void consumeFuelForDistance(float distMeters) {
-        if (distMeters <= 0f) return;
-        float mileage = Prefs.flt(appCtx, Prefs.CAR_MILEAGE, 0f);
-        if (mileage <= 0f) {
+    private float baseMileage() {
+        float m = Prefs.flt(appCtx, Prefs.CAR_MILEAGE, 0f);
+        if (m <= 0f) {
             CarPresets.Preset p = CarPresets.get(Prefs.str(appCtx, Prefs.CAR_MODEL, "swift"));
-            mileage = p.mileageKmpl > 0 ? p.mileageKmpl : 0f;
+            m = p.mileageKmpl > 0 ? p.mileageKmpl : 0f;
         }
-        if (mileage <= 0f) return;
+        return m;
+    }
+
+    float instantMileageKmpl(float speedKmh) {
+        float base = baseMileage();
+        if (base <= 0f || speedKmh <= 1f) return 0f;
+        float factor = speedKmh < 15f ? 0.65f
+                : (speedKmh < 30f ? 0.85f
+                : (speedKmh < 55f ? 1.10f
+                : (speedKmh <= 80f ? 1.25f : 0.95f)));
+        return base * factor;
+    }
+
+    float avgMileageKmpl() {
+        float base = baseMileage();
+        if (base <= 0f) return 0f;
+        if (Math.abs(base - lastBaseMileage) > 0.05f || liveAvgMileage <= 0f) {
+            liveAvgMileage = base;
+            lastBaseMileage = base;
+        }
+        return liveAvgMileage;
+    }
+
+    private void consumeFuelForDistance(float distMeters, float speedKmh) {
+        if (distMeters <= 0f) return;
+        float base = baseMileage();
+        if (base <= 0f) return;
+        float inst = instantMileageKmpl(speedKmh);
+        float eff = inst > 0f ? inst : base;
+        float km = distMeters / 1000f;
+        float avg = avgMileageKmpl();
+        liveAvgMileage = (avg * 25f + eff * km) / (25f + km);
         float fuel = Prefs.flt(appCtx, Prefs.CAR_FUEL_L, 0f);
         if (fuel <= 0f) return;
-        float used = (distMeters / 1000f) / mileage;
+        float used = km / eff;
         Prefs.setFlt(appCtx, Prefs.CAR_FUEL_L, Math.max(0f, fuel - used));
     }
 
@@ -137,7 +169,7 @@ final class TripTracker implements LocationListener {
         Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
         Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
         Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
-        consumeFuelForDistance(dist);
+        consumeFuelForDistance(dist, speedKmh);
         if (speedKmh > 0f) {
             speedMps = speedKmh / 3.6f;
             smoothSpeedMps = speedMps;
@@ -200,7 +232,7 @@ final class TripTracker implements LocationListener {
                             Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
                             Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
                             Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
-                            consumeFuelForDistance(dist);
+                            consumeFuelForDistance(dist, instMps * 3.6f);
                             lastPersistMs = now;
                         }
                     }

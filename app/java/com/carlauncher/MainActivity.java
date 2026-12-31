@@ -54,6 +54,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private WebView mapWeb;
     private View mapCloseBtn;
     private TextView mapFullBtn;
+    private TextView mapNavMain;
+    private TextView mapNavSub;
+    private android.view.View mapNavBox;
     private boolean mapOpen;
     private boolean mapFullscreen;
     private NavVoice navVoice;
@@ -240,7 +243,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     // ---- One-tap in-card YouTube player (no popup dialog) ----
     @Override public void openInCardVideo() {
         if (!Prefs.internetAvailable(this)) {
-            Toast.makeText(this, "Offline build — internet disabled", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Offline build ΓÇö internet disabled", Toast.LENGTH_SHORT).show();
             return;
         }
         if (videoOpen) {
@@ -306,7 +309,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     private void attachVideoOverlayControls(FrameLayout host) {
-        TextView closeBtn = floatChip("×", v -> closeInCardVideo());
+        TextView closeBtn = floatChip("\u00D7", v -> closeInCardVideo());
         videoCloseBtn = closeBtn;
         closeBtn.setElevation(dp(12));
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
@@ -315,7 +318,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         clp.rightMargin = (int) dp(5);
         host.addView(closeBtn, clp);
 
-        videoFullBtn = floatChip("↗", v -> { showVideoControlsTemporarily(); toggleVideoFullscreen(); });
+        videoFullBtn = floatChip("\u2197", v -> { showVideoControlsTemporarily(); toggleVideoFullscreen(); });
         videoFullBtn.setElevation(dp(12));
         videoFullBtn.setOnLongClickListener(v -> {
             Intent active = media.openApp();
@@ -330,7 +333,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         host.addView(videoFullBtn, flp);
 
         videoCtrlPill = null;
-        setVideoControlsVisible(false);
+        setVideoControlsVisible(true);
     }
 
     private void openLocalVideoInCard(android.net.Uri uri) {
@@ -401,7 +404,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 videoCustomView = view;
                 videoCustomCb = callback;
                 videoFullscreen = true;
-                if (videoFullBtn != null) videoFullBtn.setText("↙");
+                if (videoFullBtn != null) videoFullBtn.setText("ΓåÖ");
                 videoHost.invalidateOutline();
                 root.addView(videoCustomView, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -461,7 +464,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private void showVideoControlsTemporarily() {
         setVideoControlsVisible(true);
         uiHandler.removeCallbacks(hideVideoControls);
-        uiHandler.postDelayed(hideVideoControls, 3500);
+        if (videoFullscreen) uiHandler.postDelayed(hideVideoControls, 3500);
     }
 
     private void setVideoControlsVisible(boolean show) {
@@ -615,7 +618,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             return;
         }
         videoFullscreen = !videoFullscreen;
-        if (videoFullBtn != null) videoFullBtn.setText(videoFullscreen ? "↙" : "↗");
+        if (videoFullBtn != null) videoFullBtn.setText(videoFullscreen ? "\u2199" : "\u2197");
         if (videoFullscreen) videoHost.bringToFront();
         videoHost.invalidateOutline();
         syncVideoOverlay();
@@ -640,7 +643,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             videoCustomCb = null;
         }
         videoFullscreen = false;
-        if (videoFullBtn != null) videoFullBtn.setText("↗");
+        if (videoFullBtn != null) videoFullBtn.setText("Γåù");
         if (videoHost != null) {
             videoHost.invalidateOutline();
             videoHost.requestLayout();
@@ -900,6 +903,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
         } catch (Exception ignored) {}
         boolean realTap = userGesture || (System.currentTimeMillis() - lastMapUserTap < 2500);
         if (!realTap || fallback == null || !fallback.startsWith("http")) return true;
+        // Ensure directions start from current GPS when Maps handoff has no origin (common on longer routes).
+        if (fallback.contains("/maps/dir/") && !fallback.contains("origin=") && trip != null && trip.hasCoords()) {
+            String sep = fallback.contains("?") ? "&" : "?";
+            fallback = fallback + sep + "origin=" + trip.latitude() + "," + trip.longitude();
+            if (!fallback.contains("travelmode=")) fallback = fallback + "&travelmode=driving";
+        }
         long now = System.currentTimeMillis();
         if (now - lastMapNavHandoff < 2500) return true;
         String rk = routeKey(fallback);
@@ -927,7 +936,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @SuppressLint("SetJavaScriptEnabled")
     @Override public void openInCardMap(String destOrQuery) {
         if (!Prefs.internetAvailable(this)) {
-            Toast.makeText(this, "Offline build — internet disabled", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Offline build ΓÇö internet disabled", Toast.LENGTH_SHORT).show();
             return;
         }
         String url = buildMapUrl(destOrQuery);
@@ -949,7 +958,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
         });
         mapHost.setClipToOutline(true);
 
-        if (navVoice == null) navVoice = new NavVoice(this);
+        if (navVoice == null) navVoice = new NavVoice(this, (main, sub) -> {
+            if (mapNavMain != null) mapNavMain.setText(main);
+            if (mapNavSub != null) mapNavSub.setText(sub);
+            if (mapNavBox != null) mapNavBox.setVisibility(main == null || main.isEmpty() ? View.GONE : View.VISIBLE);
+        });
         mapWeb = new WebView(this);
         mapWeb.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface public void onTap() {
@@ -1025,7 +1038,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapHost.addView(mapWeb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        TextView closeBtn = floatChip("×", v -> closeInCardMap());
+        TextView closeBtn = floatChip("\u00D7", v -> closeInCardMap());
         mapCloseBtn = closeBtn;
         closeBtn.setElevation(dp(12));
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
@@ -1034,7 +1047,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         clp.rightMargin = (int) dp(5);
         mapHost.addView(closeBtn, clp);
 
-        mapFullBtn = floatChip("↗", v -> { showMapControlsTemporarily(); toggleMapFullscreen(); });
+        mapFullBtn = floatChip("\u2197", v -> { showMapControlsTemporarily(); toggleMapFullscreen(); });
         mapFullBtn.setElevation(dp(12));
         mapFullBtn.setOnLongClickListener(v -> {
             Intent m = Shortcuts.maps(this);
@@ -1047,6 +1060,39 @@ public final class MainActivity extends android.app.Activity implements HomeView
         flp.topMargin = (int) dp(5);
         flp.leftMargin = (int) dp(5);
         mapHost.addView(mapFullBtn, flp);
+
+        android.widget.LinearLayout navBox = new android.widget.LinearLayout(this);
+        navBox.setOrientation(android.widget.LinearLayout.VERTICAL);
+        navBox.setPadding((int) dp(10), (int) dp(5), (int) dp(10), (int) dp(5));
+        GradientDrawable navBg = new GradientDrawable();
+        navBg.setColor(0xD9171313);
+        navBg.setStroke(Math.max(1, (int) dp(1)), 0x55D4BE82);
+        navBg.setCornerRadius(dp(9));
+        navBox.setBackground(navBg);
+        navBox.setElevation(dp(6));
+        navBox.setVisibility(View.GONE);
+        TextView navMain = new TextView(this);
+        navMain.setTextColor(0xFFF2ECE4);
+        navMain.setTextSize(11);
+        navMain.setSingleLine(true);
+        navMain.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        TextView navSub = new TextView(this);
+        navSub.setTextColor(0xFFB9B0A6);
+        navSub.setTextSize(9);
+        navSub.setSingleLine(true);
+        navSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        navBox.addView(navMain);
+        navBox.addView(navSub);
+        mapNavBox = navBox;
+        mapNavMain = navMain;
+        mapNavSub = navSub;
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.START);
+        nlp.leftMargin = (int) dp(6);
+        nlp.rightMargin = (int) dp(6);
+        nlp.bottomMargin = (int) dp(6);
+        mapHost.addView(navBox, nlp);
 
         RectF b = view.mapCardBounds();
         FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
@@ -1118,12 +1164,14 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "if(dm)dest=dm[1];"
                 + "else{var di=document.querySelector('input[aria-label*=destination],input[placeholder*=destination]');"
                 + "if(di)dest=di.value||'';}"
-                + "var summary='',els2=document.querySelectorAll('div,span');"
+                + "var summary='',els2=document.querySelectorAll('div,span,button');"
                 + "for(var q=0;q<els2.length&&!summary;q++){"
-                + "if(els2[q].children.length>3)continue;"
-                + "var tx2=(els2[q].innerText||'').trim(),sm=tx2.match(/^\\d+(?:\\s*h\\s*\\d+\\s*min|\\s*min)\\s*\\(\\d+(?:\\.\\d+)?\\s*(?:mi(?:les)?|km)\\)[\\s\\S]*Via\\s+.+$/i);"
-                + "if(sm)summary=sm[0].split(/Start/)[0].replace(/\\s+/g,' ');}"
-                + "var navKey=(location.pathname.indexOf('/maps/dir/')>=0&&summary)?(dest+'|'+summary):'';"
+                + "if(els2[q].children.length>4)continue;"
+                + "var tx2=(els2[q].innerText||'').replace(/\\s+/g,' ').trim();"
+                + "var sm=tx2.match(/^(?:(?:\\d+\\s*(?:d|day|days))\\s*)?(?:(?:\\d+\\s*(?:h|hr|hrs|hour|hours))\\s*)?(?:\\d+\\s*min)\\b.*/i);"
+                + "if(!sm)sm=tx2.match(/^(?:\\d+\\s*(?:h|hr|hrs|hour|hours))(?:\\s*\\d+\\s*min)?\\b.*/i);"
+                + "if(sm){summary=sm[0].split(/\\b(?:Start|Details|Steps|Preview|Arrive)\\b/)[0].trim().slice(0,140);}}"
+                + "var navKey=(location.pathname.indexOf('/maps/dir/')>=0)?((dest||'route')+'|'+(summary||location.pathname)):'';"
                 + "if(navKey&&navKey!==window.__clNavKey){window.__clNavKey=navKey;"
                 + "carTap.onRoute(summary,dest,location.href);}"
                 + "else if(!navKey&&window.__clNavKey){window.__clNavKey='';try{carTap.onRouteEnd();}catch(e){}}"
@@ -1133,7 +1181,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private void showMapControlsTemporarily() {
         setMapControlsVisible(true);
         uiHandler.removeCallbacks(hideMapControls);
-        uiHandler.postDelayed(hideMapControls, 3500);
+        if (mapFullscreen) uiHandler.postDelayed(hideMapControls, 3500);
     }
 
     private void setMapControlsVisible(boolean show) {
@@ -1151,7 +1199,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private void toggleMapFullscreen() {
         if (!mapOpen || mapHost == null) return;
         mapFullscreen = !mapFullscreen;
-        if (mapFullBtn != null) mapFullBtn.setText(mapFullscreen ? "↙" : "↗");
+        if (mapFullBtn != null) mapFullBtn.setText(mapFullscreen ? "\u2199" : "\u2197");
         if (mapFullscreen) mapHost.bringToFront();
         mapHost.invalidateOutline();
         syncMapOverlay();
@@ -1225,6 +1273,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
         uiHandler.removeCallbacks(hideMapControls);
         uiHandler.removeCallbacks(navVoiceTick);
         if (navVoice != null) navVoice.stop();
+        mapNavBox = null;
+        mapNavMain = null;
+        mapNavSub = null;
         if (!videoOpen) uiHandler.removeCallbacks(videoBoundsSync);
         if (mapWeb != null) {
             try {

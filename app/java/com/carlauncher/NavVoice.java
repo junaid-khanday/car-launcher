@@ -4,6 +4,8 @@ import android.content.Context;
 import android.location.Location;
 import android.media.AudioAttributes;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 
 import org.json.JSONArray;
@@ -33,6 +35,7 @@ final class NavVoice {
 
     private final Context ctx;
     private final Listener listener;
+    private final Handler main = new Handler(Looper.getMainLooper());
     private TextToSpeech tts;
     private boolean ttsReady;
     private String lastRouteKey = "";
@@ -110,28 +113,39 @@ final class NavVoice {
         long now = System.currentTimeMillis();
         if (!force && now - lastHudMs < 450) return;
         lastHudMs = now;
-        String main, sub;
+        final String mainText;
+        final String subText;
         synchronized (this) {
             if (lastRouteKey.isEmpty()) {
-                listener.onHud("", "");
-                return;
+                mainText = "";
+                subText = "";
+            } else {
+                int remain = routeMeters > 0 ? Math.max(0, routeMeters - (int) Math.round(traveledMeters)) : 0;
+                int mins = routeMeters > 0 && etaMinutes > 0
+                        ? Math.max(1, Math.round(etaMinutes * remain / (float) routeMeters))
+                        : etaMinutes;
+                String d = distancePhrase(remain);
+                String t = timePhrase(mins);
+                mainText = !d.isEmpty() && !t.isEmpty() ? (d + "  ·  " + t)
+                        : !d.isEmpty() ? d : !t.isEmpty() ? t : (destName.isEmpty() ? "Route active" : destName);
+                subText = arrived ? "You have arrived" : instruction.isEmpty() ? "To " + destName : instruction;
             }
-            int remain = Math.max(0, routeMeters - (int) Math.round(traveledMeters));
-            int mins = routeMeters > 0 && etaMinutes > 0
-                    ? Math.max(1, Math.round(etaMinutes * remain / (float) routeMeters))
-                    : etaMinutes;
-            main = distancePhrase(remain) + "  ·  " + timePhrase(mins);
-            sub = arrived ? "You have arrived" : instruction.isEmpty() ? "To " + destName : instruction;
         }
-        listener.onHud(main, sub);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            listener.onHud(mainText, subText);
+        } else {
+            main.post(() -> listener.onHud(mainText, subText));
+        }
     }
 
     private static String distancePhrase(int m) {
+        if (m <= 0) return "";
         if (m >= 1000) return String.format(Locale.US, "%.1f km", m / 1000f);
         return (Math.round(m / 10f) * 10) + " m";
     }
 
     private static String timePhrase(int minutes) {
+        if (minutes <= 0) return "";
         if (minutes >= 60) return (minutes / 60) + " h " + (minutes % 60) + " min";
         return minutes + " min";
     }
@@ -169,30 +183,30 @@ final class NavVoice {
         fetchSteps(d, url);
     }
 
-    /** Parses e.g. "6 min (1.5 miles) Via N Shoreline Blvd" or "1 h 5 min (65 km)". */
+    /** Parses e.g. "6 min (1.5 miles) Via N Shoreline Blvd" or "1 d 5 h (1,200 mi)". */
     private void parseSummary(String s) {
         if (s == null || s.isEmpty()) return;
         try {
-            java.util.regex.Matcher dm = java.util.regex.Pattern
-                    .compile("(?:(\\d+)\\s*h\\s*)?(\\d+)\\s*min", java.util.regex.Locale.US)
-                    // Locale is not a valid flag; use compiled pattern below instead.
-                    .matcher(s);
-        } catch (Throwable ignored) {}
-        try {
+            int totalMin = 0;
             java.util.regex.Matcher tm = java.util.regex.Pattern
-                    .compile("(?:(\\d+)\\s*h\\s*)?(\\d+)\\s*min")
+                    .compile("(\\d+)\\s*(d|day|days|h|hr|hrs|hour|hours|min)\\b", java.util.regex.Pattern.CASE_INSENSITIVE)
                     .matcher(s);
-            if (tm.find()) {
-                int h = tm.group(1) == null ? 0 : Integer.parseInt(tm.group(1));
-                etaMinutes = h * 60 + Integer.parseInt(tm.group(2));
+            while (tm.find()) {
+                int v = Integer.parseInt(tm.group(1));
+                String u = tm.group(2).toLowerCase(Locale.US);
+                if (u.startsWith("d")) totalMin += v * 24 * 60;
+                else if (u.startsWith("h")) totalMin += v * 60;
+                else totalMin += v;
             }
+            if (totalMin > 0) etaMinutes = totalMin;
             java.util.regex.Matcher dist = java.util.regex.Pattern
-                    .compile("(\\d+(?:\\.\\d+)?)\\s*(km|mi(?:les)?)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                    .compile("([\\d,.]+)\\s*(km|mi(?:les)?|m|ft)\\b", java.util.regex.Pattern.CASE_INSENSITIVE)
                     .matcher(s);
             if (dist.find()) {
-                double v = Double.parseDouble(dist.group(1));
+                double v = Double.parseDouble(dist.group(1).replace(",", ""));
                 String u = dist.group(2).toLowerCase(Locale.US);
-                routeMeters = (int) Math.round(v * (u.equals("km") ? 1000 : 1609.344));
+                double meters = u.equals("km") ? v * 1000 : (u.startsWith("mi") ? v * 1609.344 : (u.equals("ft") ? v * 0.3048 : v));
+                routeMeters = (int) Math.round(meters);
             }
         } catch (Throwable ignored) {}
     }

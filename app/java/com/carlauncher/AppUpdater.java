@@ -2,12 +2,9 @@ package com.carlauncher;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -18,9 +15,10 @@ import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.regex.Matcher;
@@ -28,14 +26,14 @@ import java.util.regex.Pattern;
 
 /**
  * Lightweight in-app updater (on-demand only, zero background polling or idle RAM).
- * Supports public GitHub master, private GitHub repos (via optional token), or a local PC Wi-Fi URL.
+ * Uses latest GitHub commit SHA (never CDN-cached) and launches Android's native APK installer
+ * via ApkProvider from the foreground Activity.
  */
 final class AppUpdater {
-    private static final String DEFAULT_BASE =
-            "https://raw.githubusercontent.com/junaid-khanday/car-launcher/master";
-    private static final String API_BASE =
-            "https://api.github.com/repos/junaid-khanday/car-launcher/contents";
-    private static final String ACTION_INSTALL = "com.carlauncher.UPDATE_INSTALL_STATUS";
+    private static final String REPO = "junaid-khanday/car-launcher";
+    private static final String COMMIT_API = "https://api.github.com/repos/" + REPO + "/commits/master";
+    private static final String RAW_ROOT = "https://raw.githubusercontent.com/" + REPO + "/";
+    private static final String API_CONTENTS = "https://api.github.com/repos/" + REPO + "/contents";
 
     private AppUpdater() {}
 
@@ -48,24 +46,35 @@ final class AppUpdater {
         }
     }
 
-    private static String manifestUrl(Context c) {
+    private static String resolveRef(Context c) {
+        String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim();
+        if (!custom.isEmpty()) return "master";
+        try {
+            String json = fetchText(c, COMMIT_API + "?t=" + System.currentTimeMillis(), false);
+            Matcher m = Pattern.compile("\"sha\"\\s*:\\s*\"([0-9a-f]{40})\"").matcher(json);
+            if (m.find()) return m.group(1);
+        } catch (Throwable ignored) {}
+        return "master";
+    }
+
+    private static String manifestUrl(Context c, String ref) {
         String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim().replaceAll("/+$", "");
         String q = "?t=" + System.currentTimeMillis();
         if (!custom.isEmpty()) return custom + "/app/AndroidManifest.xml" + q;
         String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
         return tok.isEmpty()
-                ? DEFAULT_BASE + "/app/AndroidManifest.xml" + q
-                : API_BASE + "/app/AndroidManifest.xml?ref=master&t=" + System.currentTimeMillis();
+                ? RAW_ROOT + ref + "/app/AndroidManifest.xml" + q
+                : API_CONTENTS + "/app/AndroidManifest.xml?ref=" + ref + "&t=" + System.currentTimeMillis();
     }
 
-    private static String apkUrl(Context c) {
+    private static String apkUrl(Context c, String ref) {
         String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim().replaceAll("/+$", "");
         String q = "?t=" + System.currentTimeMillis();
         if (!custom.isEmpty()) return custom + "/car-launcher.apk" + q;
         String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
         return tok.isEmpty()
-                ? DEFAULT_BASE + "/car-launcher.apk" + q
-                : API_BASE + "/car-launcher.apk?ref=master&t=" + System.currentTimeMillis();
+                ? RAW_ROOT + ref + "/car-launcher.apk" + q
+                : API_CONTENTS + "/car-launcher.apk?ref=" + ref + "&t=" + System.currentTimeMillis();
     }
 
     private static HttpURLConnection openConn(Context c, String url, boolean rawGithub) throws Exception {
@@ -99,7 +108,8 @@ final class AppUpdater {
 
         Thread t = new Thread(() -> {
             try {
-                String xml = fetchText(act, manifestUrl(act));
+                final String ref = resolveRef(act);
+                String xml = fetchText(act, manifestUrl(act, ref), true);
                 int remoteCode = parseIntAttr(xml, "android:versionCode", -1);
                 String remoteName = parseStrAttr(xml, "android:versionName", "?");
                 PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
@@ -121,7 +131,7 @@ final class AppUpdater {
                     new AlertDialog.Builder(act)
                             .setTitle(title)
                             .setMessage(msg)
-                            .setPositiveButton(newer ? "Update now" : "Reinstall", (d, w) -> downloadAndInstall(act))
+                            .setPositiveButton(newer ? "Update now" : "Reinstall", (d, w) -> downloadAndInstall(act, ref))
                             .setNeutralButton("Update source", (d, w) -> showSourceDialog(act))
                             .setNegativeButton(newer ? "Later" : "OK", null)
                             .show();
@@ -179,7 +189,7 @@ final class AppUpdater {
                 .show();
     }
 
-    private static void downloadAndInstall(final Activity act) {
+    private static void downloadAndInstall(final Activity act, final String ref) {
         if (Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) {
             Toast.makeText(act, "Allow 'Install unknown apps', then tap Software update again", Toast.LENGTH_LONG).show();
             try {
@@ -197,21 +207,16 @@ final class AppUpdater {
 
         Thread t = new Thread(() -> {
             HttpURLConnection conn = null;
-            PackageInstaller.Session session = null;
+            File outFile = new File(act.getCacheDir(), "update.apk");
+            File tmpFile = new File(act.getCacheDir(), "update.tmp");
             try {
-                conn = openConn(act, apkUrl(act), true);
+                conn = openConn(act, apkUrl(act, ref), true);
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
                 int total = conn.getContentLength();
 
-                PackageInstaller pi = act.getPackageManager().getPackageInstaller();
-                PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
-                        PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-                int sessionId = pi.createSession(params);
-                session = pi.openSession(sessionId);
-
                 try (InputStream in = conn.getInputStream();
-                     OutputStream out = session.openWrite("base.apk", 0, total > 0 ? total : -1)) {
+                     FileOutputStream out = new FileOutputStream(tmpFile)) {
                     byte[] buf = new byte[16384];
                     int n, read = 0, lastPct = -1;
                     while ((n = in.read(buf)) >= 0) {
@@ -226,19 +231,26 @@ final class AppUpdater {
                             ui.post(() -> { if (prog.isShowing()) prog.setMessage(text); });
                         }
                     }
-                    session.fsync(out);
+                    out.getFD().sync();
                 }
+                if (outFile.exists()) outFile.delete();
+                if (!tmpFile.renameTo(outFile)) throw new Exception("Could not stage update.apk");
 
-                Intent callback = new Intent(act, InstallReceiver.class).setAction(ACTION_INSTALL);
-                int flags = Build.VERSION.SDK_INT >= 31
-                        ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE
-                        : PendingIntent.FLAG_UPDATE_CURRENT;
-                PendingIntent statusPi = PendingIntent.getBroadcast(act, sessionId, callback, flags);
-                ui.post(() -> { if (prog.isShowing()) prog.dismiss(); });
-                session.commit(statusPi.getIntentSender());
-                session = null;
+                ui.post(() -> {
+                    if (prog.isShowing()) prog.dismiss();
+                    if (act.isFinishing()) return;
+                    Uri apkUri = Uri.parse("content://" + act.getPackageName() + ".apkprovider/update.apk");
+                    Intent install = new Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(apkUri, "application/vnd.android.package-archive")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        act.startActivity(install);
+                    } catch (Exception e) {
+                        Toast.makeText(act, "Installer error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                });
             } catch (Exception e) {
-                if (session != null) try { session.abandon(); } catch (Throwable ignored) {}
+                try { if (tmpFile.exists()) tmpFile.delete(); } catch (Throwable ignored) {}
                 ui.post(() -> {
                     if (prog.isShowing()) prog.dismiss();
                     Toast.makeText(act, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -251,8 +263,8 @@ final class AppUpdater {
         t.start();
     }
 
-    private static String fetchText(Context c, String url) throws Exception {
-        HttpURLConnection conn = openConn(c, url, true);
+    private static String fetchText(Context c, String url, boolean rawGithub) throws Exception {
+        HttpURLConnection conn = openConn(c, url, rawGithub);
         try {
             int code = conn.getResponseCode();
             if (code == 404) throw new Exception("HTTP 404 (repo is private or file missing)");
@@ -277,23 +289,5 @@ final class AppUpdater {
     private static String parseStrAttr(String xml, String attr, String def) {
         Matcher m = Pattern.compile(Pattern.quote(attr) + "\\s*=\\s*\"([^\"]+)\"").matcher(xml);
         return m.find() ? m.group(1).trim() : def;
-    }
-
-    public static final class InstallReceiver extends BroadcastReceiver {
-        @Override public void onReceive(Context c, Intent intent) {
-            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
-            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (confirm != null) {
-                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try { c.startActivity(confirm); } catch (Exception ignored) {}
-                }
-            } else if (status == PackageInstaller.STATUS_SUCCESS) {
-                Toast.makeText(c, "CarLauncher updated!", Toast.LENGTH_SHORT).show();
-            } else if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
-                String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-                Toast.makeText(c, "Update failed" + (msg == null ? "" : ": " + msg), Toast.LENGTH_LONG).show();
-            }
-        }
     }
 }

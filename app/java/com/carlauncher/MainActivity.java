@@ -75,6 +75,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private int lastAnnouncedGear = -1;
     private long lastOverspeedVoiceMs = 0;
     private long lastGearVoiceMs = 0;
+    private final android.content.BroadcastReceiver obdUpdateReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context ctx, Intent intent) {
+            if (view != null) view.invalidate();
+        }
+    };
     private final Runnable driveAlertTick = new Runnable() {
         @Override public void run() {
             checkDriveAlerts();
@@ -169,6 +174,14 @@ public final class MainActivity extends android.app.Activity implements HomeView
         view.onResume();
         applyWindowMode();
         FloatingBackService.sync(this);
+        ObdClient.start(this);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(obdUpdateReceiver, new android.content.IntentFilter("com.carlauncher.OBD_UPDATE"), RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(obdUpdateReceiver, new android.content.IntentFilter("com.carlauncher.OBD_UPDATE"));
+            }
+        } catch (Throwable ignored) {}
         if (media != null) media.refresh();
         uiHandler.removeCallbacks(driveAlertTick);
         uiHandler.postDelayed(driveAlertTick, 1200);
@@ -191,6 +204,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override protected void onPause() {
         FloatingBackService.notifyActivity(false);
+        try { unregisterReceiver(obdUpdateReceiver); } catch (Throwable ignored) {}
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.removeCallbacks(driveAlertTick);
         // Keep videoWeb playing across Camera, Navigation, Settings, etc. until user pauses or closes it.

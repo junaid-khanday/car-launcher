@@ -44,6 +44,10 @@ final class TripTracker implements LocationListener {
     private float bearingDeg = -1f;
     private float liveAvgMileage = 0f;
     private float lastBaseMileage = -1f;
+    private long lastObdMs = 0L;
+    private float obdSpeedMps = 0f;
+    private float obdInstMileage = 0f;
+    private long lastObdDistMs = 0L;
 
     // Demo/simulation
     private final Handler simHandler = new Handler(Looper.getMainLooper());
@@ -123,6 +127,7 @@ final class TripTracker implements LocationListener {
     }
 
     float instantMileageKmpl(float speedKmh) {
+        if (obdFresh() && obdInstMileage > 0f && speedKmh > 1f) return obdInstMileage;
         float base = baseMileage();
         if (base <= 0f || speedKmh <= 1f) return 0f;
         float factor = speedKmh < 15f ? 0.65f
@@ -178,6 +183,61 @@ final class TripTracker implements LocationListener {
         }
     }
 
+    private boolean obdFresh() {
+        return ObdClient.connected() && lastObdMs > 0 && System.currentTimeMillis() - lastObdMs < 4000;
+    }
+
+    /** Called by ObdClient whenever a live ELM327 snapshot arrives. */
+    void onObdSnapshot(ObdClient.Snapshot s) {
+        if (s == null || simRunning) return;
+        long now = System.currentTimeMillis();
+        if (!Double.isNaN(s.odoKm) && s.odoKm > 0d) {
+            setOdoKm((float) s.odoKm);
+        }
+        if (!Float.isNaN(s.fuelPct) && s.fuelPct >= 0f && s.fuelPct <= 100f) {
+            CarPresets.Preset p = CarPresets.get(Prefs.str(appCtx, Prefs.CAR_MODEL, "swift"));
+            float tank = Prefs.flt(appCtx, Prefs.CAR_TANK_L, p.tankL);
+            if (tank > 0f) Prefs.setFlt(appCtx, Prefs.CAR_FUEL_L, tank * (s.fuelPct / 100f));
+        }
+        if (!Float.isNaN(s.speed) && s.speed >= 0f) {
+            obdSpeedMps = s.speed / 3.6f;
+            speedMps = obdSpeedMps;
+            if (lastSmoothMs <= 0) smoothSpeedMps = speedMps;
+            else smoothSpeedMps += (speedMps - smoothSpeedMps) * 0.65f;
+            if (smoothSpeedMps < 0.2f && speedMps < 0.2f) smoothSpeedMps = 0f;
+            lastSmoothMs = now;
+            if (smoothSpeedMps > maxSpeedMps) maxSpeedMps = smoothSpeedMps;
+            lastObdMs = now;
+            lastUpdateMs = now;
+
+            if (lastObdDistMs > 0 && (now - lastObdDistMs) < 5000 && obdSpeedMps > 0.2f) {
+                long dt = now - lastObdDistMs;
+                float dist = obdSpeedMps * (dt / 1000f);
+                tripMeters += dist;
+                driveMs += dt;
+                if (Double.isNaN(s.odoKm) || s.odoKm <= 0d) {
+                    String key = Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new Date(now));
+                    Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + dist);
+                    Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
+                    Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
+                    Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
+                } else {
+                    Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
+                    Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
+                }
+                if (Float.isNaN(s.fuelPct) || s.fuelPct < 0f) {
+                    consumeFuelForDistance(dist, s.speed);
+                }
+            }
+            lastObdDistMs = now;
+        }
+        if (!Float.isNaN(s.fuelLph) && s.fuelLph > 0.1f && !Float.isNaN(s.speed) && s.speed > 1f) {
+            obdInstMileage = Math.max(1f, Math.min(45f, s.speed / s.fuelLph));
+        } else {
+            obdInstMileage = 0f;
+        }
+    }
+
     boolean hasFix() { return lastUpdateMs > 0 && System.currentTimeMillis() - lastUpdateMs < 15000; }
     private boolean speedFresh() { return lastUpdateMs > 0 && System.currentTimeMillis() - lastUpdateMs < 8000; }
 
@@ -213,6 +273,7 @@ final class TripTracker implements LocationListener {
 
     @Override public void onLocationChanged(Location loc) {
         if (loc == null) return;
+        if (obdFresh()) { last = loc; return; }
         long now = System.currentTimeMillis();
         if (last != null) {
             long dtLoc = loc.getTime() - last.getTime();

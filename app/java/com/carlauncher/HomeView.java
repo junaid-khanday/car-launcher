@@ -397,7 +397,7 @@ final class HomeView extends View {
         String shape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
         int carColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFC62828);
         boolean mph = "mph".equals(Prefs.str(c, Prefs.UNITS, "kmh"));
-        gauge.draw(cv, gaugeRect, trip.speedKmh(), Prefs.integer(c, Prefs.SPEED_LIMIT, 0),
+        gauge.draw(cv, gaugeRect, trip.displaySpeedKmh(), Prefs.integer(c, Prefs.SPEED_LIMIT, 0),
                 mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn);
     }
 

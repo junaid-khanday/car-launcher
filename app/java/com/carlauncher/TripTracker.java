@@ -33,6 +33,8 @@ final class TripTracker implements LocationListener {
     private float maxSpeedMps;
     private long driveMs;
     private long pauseStartMs;
+    private float smoothSpeedMps;
+    private long lastSmoothMs;
 
     TripTracker(Context c) {
         appCtx = c.getApplicationContext();
@@ -71,16 +73,31 @@ final class TripTracker implements LocationListener {
         tripMeters = 0;
         maxSpeedMps = 0;
         driveMs = 0;
+        smoothSpeedMps = 0;
+        lastSmoothMs = 0;
     }
 
     void resetAllDistance() {
         reset();
         Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, 0f);
+        Prefs.setFlt(appCtx, Prefs.TRIP_A_M, 0f);
+        Prefs.setFlt(appCtx, Prefs.TRIP_B_M, 0f);
+        Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, 0f);
         java.util.Calendar cal = java.util.Calendar.getInstance();
         for (int i = 0; i < 14; i++) {
             Prefs.setFlt(appCtx, Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(cal.getTime()), 0f);
             cal.add(java.util.Calendar.DAY_OF_YEAR, -1);
         }
+    }
+
+    void resetTripA() { Prefs.setFlt(appCtx, Prefs.TRIP_A_M, 0f); }
+    void resetTripB() { Prefs.setFlt(appCtx, Prefs.TRIP_B_M, 0f); }
+    float tripAKm() { return Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) / 1000f; }
+    float tripBKm() { return Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) / 1000f; }
+    float odoKm() { return (Prefs.flt(appCtx, Prefs.ODO_OFFSET_M, 0f) + Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)) / 1000f; }
+    void setOdoKm(float km) {
+        float base = Math.max(0f, km) * 1000f;
+        Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, Math.max(0f, base - Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)));
     }
 
     boolean hasFix() { return lastUpdateMs > 0 && System.currentTimeMillis() - lastUpdateMs < 15000; }
@@ -124,20 +141,40 @@ final class TripTracker implements LocationListener {
                         String key = Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new java.util.Date(now));
                         Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + dist);
                         Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
+                        Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
+                        Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
                         lastPersistMs = now;
                     }
                 }
             }
         }
-        last = loc;
         lastUpdateMs = now;
         if (loc.hasSpeed()) {
             speedMps = Math.max(0, loc.getSpeed());
         } else if (last != null) {
+            float d = last.distanceTo(loc);
+            long dt = Math.max(1, now - last.getTime());
+            speedMps = Math.max(0, Math.min(80f, d / (dt / 1000f)));
+        } else {
             speedMps = 0;
         }
-        if (speedMps > maxSpeedMps) maxSpeedMps = speedMps;
+        last = loc;
+        // Smooth displayed speed so the needle/number feels like a real cluster (no jumpy GPS noise).
+        if (lastSmoothMs <= 0) {
+            smoothSpeedMps = speedMps;
+        } else {
+            float dtSec = Math.max(0.2f, Math.min(2.5f, (now - lastSmoothMs) / 1000f));
+            float alpha = Math.min(1f, dtSec / 0.7f); // ~0.7s response
+            smoothSpeedMps += (speedMps - smoothSpeedMps) * alpha;
+            if (smoothSpeedMps < 0.25f && speedMps < 0.25f) smoothSpeedMps = 0f;
+        }
+        lastSmoothMs = now;
+        if (smoothSpeedMps > maxSpeedMps) maxSpeedMps = smoothSpeedMps;
     }
+
+    /** Smoothed speed for UI (km/h). */
+    float displaySpeedKmh() { return smoothSpeedMps * 3.6f; }
+    float displayAvgKmh() { return avgKmh(); }
 
     @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
     @Override public void onProviderEnabled(String provider) {}

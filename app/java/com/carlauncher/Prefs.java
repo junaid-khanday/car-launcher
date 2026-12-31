@@ -35,6 +35,9 @@ final class Prefs {
     static final String PARKING_START = "parking_start";
     static final String DIST_TOTAL_M = "dist_total_m";
     static final String DIST_DAY_PREFIX = "dist_day_";
+    static final String TRIP_A_M = "trip_a_m";
+    static final String TRIP_B_M = "trip_b_m";
+    static final String ODO_OFFSET_M = "odo_offset_m";
     static final String QUICK_SLOT = "quick_slot_"; // optional icon-grid slot override
 
     // Car home feature settings

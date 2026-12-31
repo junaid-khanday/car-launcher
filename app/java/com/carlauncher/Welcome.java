@@ -23,6 +23,15 @@ final class Welcome {
     static final String CUSTOM_TEXT = "My sound / recording";
     static final String CHIME_TEXT = "Welcome chime";
     static final String DEFAULT_MSG = "Welcome. Drive safely.";
+    static String defaultGreeting() {
+        int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        String g;
+        if (h >= 5 && h < 12) g = "Good morning";
+        else if (h >= 12 && h < 17) g = "Good afternoon";
+        else if (h >= 17 && h < 21) g = "Good evening";
+        else g = "Good night";
+        return g + ". Drive safely.";
+    }
 
     private static boolean heard;
     private static TextToSpeech tts;
@@ -37,9 +46,9 @@ final class Welcome {
     static boolean everyStart(Context c) { return Prefs.bool(c, Prefs.VOICE_EVERY, true); }
     static String message(Context c) {
         String m = Prefs.str(c, Prefs.VOICE_MSG, DEFAULT_MSG);
-        return (m == null || m.trim().isEmpty()) ? DEFAULT_MSG : m.trim();
+        if (m == null || m.trim().isEmpty() || m.trim().equals(DEFAULT_MSG)) return defaultGreeting();
+        return m.trim();
     }
-
     static String label(int mode) {
         switch (mode) {
             case TTS: return TTS_TEXT;

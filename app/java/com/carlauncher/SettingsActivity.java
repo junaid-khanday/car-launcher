@@ -338,6 +338,8 @@ public final class SettingsActivity extends Activity {
 
         // ---- Home & safety ----
         section("Home & safety");
+        row("Software update", "Download & install latest update from GitHub",
+                AppUpdater.currentVersionLabel(this), v -> AppUpdater.checkAndPrompt(this));
         row("Floating Back chip", "Shown only over other apps",
                 onOff(FloatingBackService.enabled(this)), v -> {
             if (FloatingBackService.overlayAllowed(this)) {
@@ -525,7 +527,7 @@ public final class SettingsActivity extends Activity {
         if ("Shortcuts".equals(title)) return "Android Auto, Maps, quick icons, hidden apps";
         if ("Engine & tools".equals(title)) return "OBD-II, Fuel Log, setup & diagnostics";
         if ("Permissions".equals(title)) return "GPS and song access";
-        if ("Home & safety".equals(title)) return "Floating Back, default Home, ADB";
+        if ("Home & safety".equals(title)) return "Software update, Floating Back, default Home";
         return "MCU broadcast keys for steering/gear/RPM";
     }
 

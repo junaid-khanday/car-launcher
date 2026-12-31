@@ -243,7 +243,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     // ---- One-tap in-card YouTube player (no popup dialog) ----
     @Override public void openInCardVideo() {
         if (!Prefs.internetAvailable(this)) {
-            Toast.makeText(this, "Offline build ΓÇö internet disabled", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Offline build ÃŽâ€œÃƒâ€¡ÃƒÂ¶ internet disabled", Toast.LENGTH_SHORT).show();
             return;
         }
         if (videoOpen) {
@@ -384,6 +384,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         videoHost = buildVideoHost();
 
         videoWeb = new WebView(this);
+        videoWeb.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         videoWeb.setBackgroundColor(0xFF0A0808);
         WebSettings ws = videoWeb.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -404,7 +405,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 videoCustomView = view;
                 videoCustomCb = callback;
                 videoFullscreen = true;
-                if (videoFullBtn != null) videoFullBtn.setText("ΓåÖ");
+                if (videoFullBtn != null) videoFullBtn.setText("ÃŽâ€œÃƒÂ¥Ãƒâ€“");
                 videoHost.invalidateOutline();
                 root.addView(videoCustomView, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -643,7 +644,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             videoCustomCb = null;
         }
         videoFullscreen = false;
-        if (videoFullBtn != null) videoFullBtn.setText("Γåù");
+        if (videoFullBtn != null) videoFullBtn.setText("ÃŽâ€œÃƒÂ¥ÃƒÂ¹");
         if (videoHost != null) {
             videoHost.invalidateOutline();
             videoHost.requestLayout();
@@ -744,10 +745,16 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     private void syncVideoOverlay() {
         if (!videoOpen || videoHost == null) return;
-        if (view.isOverlayOpen() || trip.speedKmh() > 2f) {
+        boolean movingFast = trip.hasFix() && trip.speedKmh() > 8f;
+        if (movingFast) {
             videoHost.setVisibility(View.GONE);
-            if (trip.speedKmh() > 2f && videoWeb != null) videoWeb.onPause();
-            if (trip.speedKmh() > 2f && localVideo != null && localVideo.isPlaying()) localVideo.pause();
+            if (videoWeb != null) { try { videoWeb.onPause(); } catch (Throwable ignored) {} }
+            if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
+            return;
+        }
+        // Keep video playing when other launcher overlays open; just hide it behind the overlay.
+        if (view.isOverlayOpen()) {
+            videoHost.setVisibility(View.GONE);
             return;
         }
         if (videoFullscreen) {
@@ -768,7 +775,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (r.width() < 20 || r.height() < 20) return;
         if (videoHost.getVisibility() != View.VISIBLE) {
             videoHost.setVisibility(View.VISIBLE);
-            if (videoWeb != null) videoWeb.onResume();
+            if (videoWeb != null) { videoWeb.onResume(); videoWeb.resumeTimers(); }
         }
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) videoHost.getLayoutParams();
         int l = Math.round(r.left), t = Math.round(r.top), w = Math.round(r.width()), h = Math.round(r.height());
@@ -901,8 +908,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
                         + android.net.Uri.encode(q) + "&force=pwa";
             }
         } catch (Exception ignored) {}
-        boolean realTap = userGesture || (System.currentTimeMillis() - lastMapUserTap < 2500);
-        if (!realTap || fallback == null || !fallback.startsWith("http")) return true;
+        boolean realTap = userGesture || (System.currentTimeMillis() - lastMapUserTap < 4000);
+        if (fallback == null || !fallback.startsWith("http")) return true;
         // Ensure directions start from current GPS when Maps handoff has no origin (common on longer routes).
         if (fallback.contains("/maps/dir/") && !fallback.contains("origin=") && trip != null && trip.hasCoords()) {
             String sep = fallback.contains("?") ? "&" : "?";
@@ -910,9 +917,17 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (!fallback.contains("travelmode=")) fallback = fallback + "&travelmode=driving";
         }
         long now = System.currentTimeMillis();
-        if (now - lastMapNavHandoff < 2500) return true;
+        if (now - lastMapNavHandoff < 1200) return true;
         String rk = routeKey(fallback);
-        if (!rk.isEmpty() && rk.equals(routeKey(v.getUrl() == null ? "" : v.getUrl()))) return true;
+        String cur = v.getUrl() == null ? "" : v.getUrl();
+        if (!rk.isEmpty() && rk.equals(routeKey(cur))) return true;
+        // Allow real map intents (Directions/Start/search) even when WebView doesn't flag a gesture.
+        boolean mapIntent = u.startsWith("intent:")
+                || u.startsWith("google.navigation:")
+                || u.startsWith("geo:")
+                || fallback.contains("google.com/maps")
+                || fallback.contains("/maps/");
+        if (!realTap && !mapIntent) return true;
         lastMapNavHandoff = now;
         lastMapNavKey = rk;
         final String fb = fallback;
@@ -936,7 +951,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @SuppressLint("SetJavaScriptEnabled")
     @Override public void openInCardMap(String destOrQuery) {
         if (!Prefs.internetAvailable(this)) {
-            Toast.makeText(this, "Offline build ΓÇö internet disabled", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Offline build ÃŽâ€œÃƒâ€¡ÃƒÂ¶ internet disabled", Toast.LENGTH_SHORT).show();
             return;
         }
         String url = buildMapUrl(destOrQuery);
@@ -964,6 +979,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (mapNavBox != null) mapNavBox.setVisibility(main == null || main.isEmpty() ? View.GONE : View.VISIBLE);
         });
         mapWeb = new WebView(this);
+        mapWeb.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         mapWeb.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface public void onTap() {
                 lastMapUserTap = System.currentTimeMillis();

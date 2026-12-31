@@ -66,6 +66,7 @@ final class Prefs {
     static final String MAPS_APP = "maps_app";
     static final String HOME_GEO = "home_geo";
     static final String WORK_GEO = "work_geo";
+    static final String REGION = "region_name";
     static final String AUTO_APP = "auto_app";          // "" | "openheadunit" | "other:<id>"
     static final String BUTTON = "button_";             // button_<0..3> = pkg/Activity
     static final String HIDDEN = "hidden_apps";

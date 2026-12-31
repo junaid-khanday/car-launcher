@@ -44,6 +44,7 @@ final class CarGauge {
     private long introStart;
     private float shownSpeedKmh;
     private long lastDrawMs;
+    private float wheelPhase, roadPhase, bouncePhase, steerTilt, prevBearing = -1f;
 
     CarGauge(Context c) {
         this.c = c.getApplicationContext();
@@ -66,7 +67,8 @@ final class CarGauge {
 
     boolean draw(Canvas cv, RectF r, float speedKmh, int limit, boolean mph,
                  boolean night, TripTracker trip, String shape, int carColor,
-                 int card, int divider, int fg, int sub, int accent, int litDot, int unlitDot, int warn) {
+                 int card, int divider, int fg, int sub, int accent, int litDot, int unlitDot, int warn,
+                 boolean routeActive, float bearingDeg) {
 
         String model = Prefs.str(c, Prefs.CAR_MODEL, "swift");
         float mileage = Prefs.flt(c, Prefs.CAR_MILEAGE, 0f);
@@ -76,7 +78,7 @@ final class CarGauge {
         if (maxSpeedRef <= 0) maxSpeedRef = preset.maxSpeedKmh;
 
         boolean overspeed = limit > 0 && speedKmh > limit;
-        float rad = dp(14);
+        float rad = dp(22);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(card);
         cv.drawRoundRect(r, rad, rad, paint);
@@ -114,35 +116,58 @@ final class CarGauge {
 
         boolean driving = speedKmh > 1.5f || shownSpeedKmh > 2f;
 
-        // Layout
+        // Road/wheel motion driven by the same GPS speed and bearing as the map card
+        if (driving) {
+            wheelPhase = (wheelPhase + Math.min(28f, speedKmh * 0.45f) * frameDt) % (2f * (float) Math.PI);
+            roadPhase = (roadPhase + Math.max(8f, speedKmh * 1.2f) * frameDt) % dp(28);
+            bouncePhase += frameDt * (5f + speedKmh * 0.18f);
+            if (bearingDeg >= 0f) {
+                float diff = prevBearing < 0f ? 0f : (((bearingDeg - prevBearing + 540f) % 360f) - 180f);
+                if (Math.abs(diff) < 60f) {
+                    float target = Math.max(-3f, Math.min(3f, diff * 0.12f));
+                    steerTilt += (target - steerTilt) * Math.min(1f, frameDt * 3f);
+                }
+                prevBearing = bearingDeg;
+            }
+        } else {
+            roadPhase = 0f;
+            bouncePhase = 0f;
+            steerTilt *= Math.max(0f, 1f - frameDt * 4f);
+        }
+
+        // Layout: leave a dedicated band between the speedometer and the gear indicator
+        // for the car silhouette/photo and its visible name.
         float pad = dp(10);
-        float topH = dp(24);
-        float statsH = Math.max(dp(74), r.height() * 0.24f);
+        float topH = dp(58);
+        float statsH = Math.max(dp(112), r.height() * 0.28f);
+        float statsTop = r.bottom - statsH;
+        float gearBandH = dp(44);
+        float carBandH = dp(100);
         float midY = r.top + topH;
-        float midBottom = r.bottom - statsH - dp(10);
+        float midBottom = statsTop - gearBandH - carBandH;
         float cx = r.centerX();
-        float radius = Math.min((r.width() - pad * 2) * 0.46f, (midBottom - midY) * 0.80f);
+        float radius = Math.min((r.width() - pad * 2) * 0.46f, (midBottom - midY - dp(6)) / 2f);
         if (radius < dp(52)) radius = dp(52);
-        float cy = midY + radius * 0.95f;
-        if (cy > midBottom - dp(14)) cy = midBottom - dp(14);
+        float cy = midY + radius + dp(6);
 
-        // Greeting + clock
+        // Greeting + clock + prominent car name (drawn last so the dial never covers it)
         String greet = greeting();
-        text.setTypeface(medFace);
-        text.setTextAlign(Paint.Align.LEFT);
-        text.setTextSize(dp(11));
-        text.setColor(sub);
-        cv.drawText(greet, r.left + pad, r.top + dp(16), text);
-
         long clockMs = System.currentTimeMillis();
         boolean gpsClock = Prefs.bool(c, Prefs.GPS_CLOCK, false) && trip.hasFix() && trip.locationTime() > 0;
         if (gpsClock) clockMs = trip.locationTime();
         now.setTime(clockMs);
         String tStr = (Prefs.bool(c, Prefs.CLOCK_24, true) ? time24 : time12).format(now);
-        text.setTextAlign(Paint.Align.RIGHT);
-        text.setColor(fg);
+        String carName = CarPresets.displayName(c);
         text.setTypeface(boldFace);
-        cv.drawText(tStr, r.right - pad, r.top + dp(16), text);
+        text.setTextSize(Math.min(dp(24), r.width() * 0.072f));
+        float maxNameW = r.width() - pad * 2;
+        String shownName = carName;
+        if (text.measureText(carName) > maxNameW) {
+            while (shownName.length() > 3 && text.measureText(shownName + "...") > maxNameW) {
+                shownName = shownName.substring(0, shownName.length() - 1);
+            }
+            shownName = shownName + "...";
+        }
 
         // Speedometer arc
         float startDeg = 150f;
@@ -155,7 +180,7 @@ final class CarGauge {
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeCap(Paint.Cap.BUTT);
         stroke.setStrokeWidth(dp(6));
-        stroke.setColor(night ? 0xFF3A3432 : 0xFFB9B7B1);
+        stroke.setColor(night ? 0xFF3A3A3C : 0xFFD1D1D6);
         cv.drawArc(arcRect, startDeg, sweepDeg, false, stroke);
         stroke.setStrokeWidth(dp(1.2f));
         stroke.setColor(divider);
@@ -220,53 +245,64 @@ final class CarGauge {
         needle.lineTo(cx - pxn * baseW - nx * tailLen, cy - pyn * baseW - ny * tailLen);
         needle.close();
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFFE24A3B);
+        paint.setColor(0xFFFF453A);
         cv.drawPath(needle, paint);
-        paint.setColor(night ? 0xFF1A1717 : 0xFF2E2A28);
+        paint.setColor(night ? 0xFF1C1C1E : 0xFFFFFFFF);
         cv.drawCircle(cx, cy, dp(8.5f), paint);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(dp(2));
-        stroke.setColor(0xFFD8C27A);
+        stroke.setColor(0xFF0A84FF);
         cv.drawCircle(cx, cy, dp(8.5f), stroke);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFFD8C27A);
+        paint.setColor(0xFF0A84FF);
         cv.drawCircle(cx, cy, dp(2.5f), paint);
 
-        // Digital speed
+        // Digital speed, placed lower in the dial with a small masking window so the needle stays behind it
         String speedStr = String.valueOf(Math.round(shownDial));
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(boldFace);
-        text.setTextSize(Math.min(dp(44), radius * 0.52f));
+        float speedFont = Math.min(dp(44), radius * 0.52f);
+        text.setTextSize(speedFont);
+        float speedBaseY = cy + radius * 0.50f;
+        float speedW = text.measureText(speedStr);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(card);
+        cv.drawRoundRect(cx - speedW / 2f - dp(8), speedBaseY - speedFont * 0.82f,
+                cx + speedW / 2f + dp(8), speedBaseY + dp(4), dp(8), dp(8), paint);
         text.setColor(overspeed ? warn : fg);
-        cv.drawText(speedStr, cx, cy + radius * 0.30f, text);
+        cv.drawText(speedStr, cx, speedBaseY, text);
         text.setTypeface(medFace);
-        text.setTextSize(dp(11));
+        text.setTextSize(dp(10.5f));
         text.setColor(sub);
-        cv.drawText(mph ? "mph" : "km/h", cx, cy + radius * 0.44f, text);
+        cv.drawText(mph ? "mph" : "km/h", cx, cy + radius * 0.66f, text);
 
-        // Car silhouette when parked
-        if (!driving && !inIntro()) {
-            android.graphics.Bitmap b = art.get(shape, carColor, night);
-            if (b != null) {
-                float maxW = radius * 0.90f;
-                float maxH = radius * 0.42f;
-                float scale = Math.min(maxW / b.getWidth(), maxH / b.getHeight());
-                float dw = b.getWidth() * scale;
-                float dh = b.getHeight() * scale;
-                carDst.set(cx - dw / 2f, cy - dh * 0.20f, cx + dw / 2f, cy - dh * 0.20f + dh);
-                paint.setAlpha(180);
-                cv.drawBitmap(b, null, carDst, paint);
-                paint.setAlpha(255);
-            }
+        // Big car silhouette/photo between speedometer and gear indicator (name stays on top only)
+        float carBandTop = statsTop - gearBandH - carBandH;
+        android.graphics.Bitmap b = art.get(shape, carColor, night);
+        if (b != null) {
+            // Crop the empty canvas padding around the drawn car so it fills the band properly
+            android.graphics.Rect src = "custom".equals(shape)
+                    ? new android.graphics.Rect(0, 0, b.getWidth(), b.getHeight())
+                    : new android.graphics.Rect(24, 32, Math.min(336, b.getWidth()), Math.min(162, b.getHeight()));
+            float maxW = r.width() - pad * 3;
+            float maxH = carBandH - dp(4);
+            float scale = Math.min(maxW / src.width(), maxH / src.height());
+            float dw = src.width() * scale;
+            float dh = src.height() * scale;
+            float carY = carBandTop + (carBandH - dh) / 2f;
+            carDst.set(cx - dw / 2f, carY, cx + dw / 2f, carY + dh);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setAlpha(255);
+            cv.drawBitmap(b, src, carDst, paint);
         }
 
         if (inWarning()) {
-            // place warning lights above gear indicator
-            drawWarnings(cv, r, cx, r.bottom - statsH - dp(62), fg, warn, introT);
+            // Real-cluster check lights inside the speedometer dial
+            drawWarnings(cv, cx, cy, radius, fg, warn, introT);
         }
 
-        // Gear indicator in the space between speedometer and odo/stats row
-        drawGearIndicator(cv, cx, midBottom, r.bottom - statsH, shownSpeedKmh, driving, fg, sub, accent, warn, limit, overspeed);
+        // Gear indicator right above the odo/stats rows
+        drawGearIndicator(cv, cx, midBottom, statsTop, shownSpeedKmh, driving, fg, sub, accent, warn, limit, overspeed);
 
         if (overspeed) {
             // red ring pulse on whole gauge card
@@ -274,7 +310,7 @@ final class CarGauge {
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setStrokeWidth(dp(2.5f));
             stroke.setColor((blink ? 0xCC : 0x66) << 24 | (warn & 0x00FFFFFF));
-            cv.drawRoundRect(r.left + dp(6), r.top + dp(6), r.right - dp(6), r.bottom - dp(6), dp(10), dp(10), stroke);
+            cv.drawRoundRect(r.left + dp(6), r.top + dp(6), r.right - dp(6), r.bottom - dp(6), dp(18), dp(18), stroke);
         }
 
         // Divider above stats
@@ -282,58 +318,89 @@ final class CarGauge {
         paint.setColor(divider);
         cv.drawRect(r.left + dp(10), r.bottom - statsH, r.right - dp(10), r.bottom - statsH + dp(1), paint);
 
-        // Stats row (real-car style: ODO / TRIP A / AVG / RANGE)
-        float colW = (r.width() - dp(16)) / 4f;
+        // Stats row 1 (real-car style: ODO / TRIP A / AVG / RANGE)
+        float row1H = statsH * 0.5f;
+        float row2H = statsH - row1H;
         float baseY = r.bottom - statsH;
-        drawStat(cv, r.left + dp(8) + colW * 0.5f, baseY, colW, statsH, "ODO", fmtKm(trip.odoKm(), mph), fg, sub);
-
-        drawStat(cv, r.left + dp(8) + colW * 1.5f, baseY, colW, statsH, "TRIP A", fmtKm(trip.tripAKm(), mph), fg, sub);
+        float colW = (r.width() - dp(16)) / 4f;
+        drawStat(cv, r.left + dp(8) + colW * 0.5f, baseY, colW, row1H, "ODO", fmtKm(trip.odoKm(), mph), fg, sub);
+        drawStat(cv, r.left + dp(8) + colW * 1.5f, baseY, colW, row1H, "TRIP A", fmtKm(trip.tripAKm(), mph), fg, sub);
         float manualAvg = Prefs.flt(c, Prefs.CAR_AVG_MANUAL, 0f);
         float avgKmh = manualAvg > 0 ? manualAvg : trip.avgKmh();
         String avg = Math.round(mph ? avgKmh * 0.621371f : avgKmh) + (mph ? " mph" : " km/h");
-        drawStat(cv, r.left + dp(8) + colW * 2.5f, baseY, colW, statsH, "AVG", avg, fg, sub);
+        drawStat(cv, r.left + dp(8) + colW * 2.5f, baseY, colW, row1H, "AVG", avg, fg, sub);
         float tank = Prefs.flt(c, Prefs.CAR_TANK_L, 0f);
         if (tank <= 0f) tank = preset.tankL;
         float fuel = Prefs.flt(c, Prefs.CAR_FUEL_L, 0f);
         float rangeKm = (mileage > 0 && fuel > 0) ? (mileage * fuel) : 0f;
         String range = rangeKm > 0 ? fmtKm(rangeKm, mph) : "--";
-        drawStat(cv, r.left + dp(8) + colW * 3.5f, baseY, colW, statsH, "RANGE", range, fg, sub);
+        drawStat(cv, r.left + dp(8) + colW * 3.5f, baseY, colW, row1H, "RANGE", range, fg, sub);
 
-        // Bottom hint line (shows fuel/range context like real cluster)
-        text.setTextAlign(Paint.Align.CENTER);
-        text.setTypeface(medFace);
-        text.setTextSize(dp(9.5f));
-        text.setColor(sub);
-        float tank2 = Prefs.flt(c, Prefs.CAR_TANK_L, 0f);
-        if (tank2 <= 0f) tank2 = preset.tankL;
-        float fuel2 = Prefs.flt(c, Prefs.CAR_FUEL_L, 0f);
-        String fuelTxt = (fuel2 > 0 ? String.format(Locale.US, "Fuel %.1fL", fuel2) : "Fuel --");
-        if (tank2 > 0 && fuel2 > 0) fuelTxt += String.format(Locale.US, "/%.0fL", tank2);
-        else if (tank2 > 0) fuelTxt += String.format(Locale.US, "/%.0fL tank", tank2);
-        // Next refuel = distance to empty (total petrol range) based on fuel left + mileage
-        float rangeKm2 = (mileage > 0f && fuel2 > 0f) ? (mileage * fuel2) : 0f;
-        String refuelTxt = "";
-        if (rangeKm2 > 0f) {
-            String kmTxt = String.format(Locale.US, "%.0f km", (mph ? rangeKm2 * 0.621371f : rangeKm2));
-            refuelTxt = "  |  Next refuel " + kmTxt + String.format(Locale.US, " (%.1f L)", fuel2);
-        } else {
-            refuelTxt = "  |  Next refuel --";
+        // Divider between stat rows
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(divider);
+        cv.drawRect(r.left + dp(10), baseY + row1H, r.right - dp(10), baseY + row1H + dp(1), paint);
+
+        // Stats row 2: MILEAGE and FUEL (with visible fuel bar) styled like ODO / TRIP
+        float row2Top = baseY + row1H + dp(1);
+        float wideW = (r.width() - dp(16)) / 2f;
+        String mileageTxt = mileage > 0f
+                ? String.format(Locale.US, "%.1f km/l", mileage)
+                : "-- km/l";
+        drawStat(cv, r.left + dp(8) + wideW * 0.5f, row2Top, wideW, row2H, "MILEAGE", mileageTxt, fg, sub);
+
+        String fuelTxt = fuel > 0f
+                ? String.format(Locale.US, "%.1f / %.0f L", fuel, tank > 0f ? tank : 0f)
+                : (tank > 0f ? String.format(Locale.US, "-- / %.0f L", tank) : "-- L");
+        float fuelCx = r.left + dp(8) + wideW * 1.5f;
+        drawStat(cv, fuelCx, row2Top, wideW, row2H, "FUEL", fuelTxt, fg, sub);
+        float barW = wideW - dp(30);
+        float barH = dp(6);
+        float barLeft = fuelCx - barW / 2f;
+        float barTop = row2Top + row2H * 0.78f;
+        RectF barBg = new RectF(barLeft, barTop, barLeft + barW, barTop + barH);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(night ? 0xFF3A3A3C : 0xFFD1D1D6);
+        cv.drawRoundRect(barBg, barH / 2f, barH / 2f, paint);
+        float fuelFrac = (tank > 0f && fuel > 0f) ? Math.max(0f, Math.min(1f, fuel / tank)) : 0f;
+        if (fuelFrac > 0f) {
+            RectF barFill = new RectF(barLeft, barTop,
+                    barLeft + Math.max(barH, barW * fuelFrac), barTop + barH);
+            paint.setColor(fuelFrac <= 0.15f ? warn : accent);
+            cv.drawRoundRect(barFill, barH / 2f, barH / 2f, paint);
         }
-        String hint = CarPresets.displayName(c) + "  |  " + fmtMileage(mileage) + "  |  " + fuelTxt + refuelTxt;
-        cv.drawText(hint, cx, r.bottom - dp(6), text);
+
+        // Top band drawn last: car name can never be hidden under the speedometer
+        drawTopBand(cv, r, pad, greet, tStr, shownName, cx, fg, sub, accent);
 
         return inIntro();
+    }
+
+    private void drawTopBand(Canvas cv, RectF r, float pad, String greet, String clock,
+                             String carName, float cx, int fg, int sub, int accent) {
+        text.setTypeface(medFace);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTextSize(dp(11));
+        text.setColor(sub);
+        cv.drawText(greet, r.left + pad, r.top + dp(14), text);
+
+        text.setTextAlign(Paint.Align.RIGHT);
+        text.setColor(fg);
+        text.setTypeface(boldFace);
+        cv.drawText(clock, r.right - pad, r.top + dp(14), text);
+
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.min(dp(24), r.width() * 0.072f));
+        text.setColor(accent);
+        cv.drawText(carName, cx, r.top + dp(48), text);
     }
 
     private void drawGearIndicator(Canvas cv, float cx, float speedoBottom, float statsTop, float speedKmh, boolean driving,
                                    int fg, int sub, int accent, int warn, int speedLimit, boolean overspeed) {
         float areaBottom = statsTop - dp(4);
-        float areaTop = Math.max(speedoBottom + dp(2), areaBottom - dp(42));
-        if (areaBottom - areaTop < dp(20)) {
-            areaTop = statsTop - dp(36);
-            areaBottom = statsTop - dp(2);
-        }
-        float boxH = Math.min(dp(44), Math.max(dp(30), areaBottom - areaTop));
+        float areaTop = statsTop - dp(42);
+        float boxH = Math.min(dp(36), Math.max(dp(30), areaBottom - areaTop));
         float boxW = dp(100);
         float by = areaBottom - boxH;
         gearBox.set(cx - boxW / 2f, by, cx + boxW / 2f, by + boxH);
@@ -353,17 +420,17 @@ final class CarGauge {
 
         // background box
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(overspeed ? 0x33C62828 : 0x2AD8C27A);
+        paint.setColor(overspeed ? 0x33FF453A : 0x2A0A84FF);
         cv.drawRoundRect(gearBox, dp(8), dp(8), paint);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(dp(1.8f));
-        stroke.setColor(overspeed ? warn : ((up || down) ? accent : 0xFF8A877F));
+        stroke.setColor(overspeed ? warn : ((up || down) ? accent : 0xFF8E8E93));
         cv.drawRoundRect(gearBox, dp(8), dp(8), stroke);
 
         // speed limit warning ON TOP of gear indicator
         if (overspeed && speedLimit > 0) {
             boolean blink = ((System.currentTimeMillis() / 500) % 2) == 0;
-            int wc = blink ? warn : 0xFFFF8A80;
+            int wc = blink ? warn : 0xFFFF6961;
             text.setTextAlign(Paint.Align.CENTER);
             text.setTypeface(boldFace);
             text.setTextSize(dp(10f));
@@ -412,7 +479,7 @@ final class CarGauge {
         cv.drawText(value, cx, top + h * 0.68f, text);
     }
 
-    private void drawWarnings(Canvas cv, RectF r, float cx, float top, int fg, int warn, float introT) {
+    private void drawWarnings(Canvas cv, float cx, float cy, float radius, int fg, int warn, float introT) {
         float alpha;
         float warnT = Math.min(1f, introT * (INTRO_MS / (float) WARNING_MS));
         if (warnT < 0.1f) alpha = warnT / 0.1f;
@@ -420,9 +487,10 @@ final class CarGauge {
         else alpha = 1f;
         int a = (int) (alpha * 255);
 
-        float y = top;
-        float icon = dp(12);
-        float gap = dp(30);
+        // Telltale row inside the speedometer, below the digital speed and unit
+        float y = cy + radius * 0.84f;
+        float icon = Math.min(dp(10), radius * 0.09f);
+        float gap = Math.min(dp(28), radius * 0.25f);
         float sx = cx - gap;
 
         stroke.setStyle(Paint.Style.STROKE);
@@ -432,7 +500,7 @@ final class CarGauge {
         cv.drawLine(sx - gap - icon * 0.7f, y + icon * 0.1f, sx - gap + icon * 0.7f, y - icon * 0.4f, stroke);
         cv.drawLine(sx - gap + icon * 0.2f, y - icon * 0.8f, sx - gap + icon * 0.2f, y + icon * 0.8f, stroke);
 
-        stroke.setColor((a << 24) | (0xFFD8C27A));
+        stroke.setColor((a << 24) | (0xFF0A84FF));
         RectF door = new RectF(sx - icon * 0.7f, y - icon * 0.8f, sx + icon * 0.7f, y + icon * 0.8f);
         cv.drawRoundRect(door, dp(2), dp(2), stroke);
         cv.drawLine(sx + icon * 0.1f, y, sx + icon * 0.45f, y, stroke);
@@ -447,7 +515,7 @@ final class CarGauge {
         text.setTypeface(boldFace);
         text.setTextSize(dp(10));
         text.setColor((a << 24) | (fg & 0x00FFFFFF));
-        cv.drawText("CHECK", cx, y + dp(24), text);
+        cv.drawText("CHECK", cx, y + icon * 1.5f, text);
     }
 
     private String greeting() {
@@ -465,8 +533,4 @@ final class CarGauge {
         return String.format(Locale.US, "%.1f%s", v, unit);
     }
 
-    private static String fmtMileage(float kmpl) {
-        if (kmpl <= 0f) return "Mileage --";
-        return String.format(Locale.US, "Mileage %.1f km/l", kmpl);
-    }
 }

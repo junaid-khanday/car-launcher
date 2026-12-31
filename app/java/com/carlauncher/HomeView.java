@@ -326,17 +326,17 @@ final class HomeView extends View {
         int w = getWidth(), h = getHeight();
         if (w < 10 || h < 10) return;
 
-        // Warm automotive palette
-        int bg       = col(0xFFC9C8C3, 0xFF0A0808);
-        int card     = col(0xFFDCDCD6, 0xFF171313);
-        int pressBg  = col(0xFFCFCFC7, 0xFF241E1E);
-        int divider  = col(0xFFB8B7B0, 0xFF2A2422);
-        int fg       = col(0xFF181512, 0xFFF2ECE4);
-        int sub      = col(0xFF47433B, 0xFFA69C91);
-        int accent   = col(0xFF5C5530, 0xFFD4BE82);
-        int litDot   = col(0xFF635B35, 0xFFD83A3A);
-        int unlitDot = col(0xFFB4B3AC, 0xFF3E3634);
-        int warn     = col(0xFFC62828, 0xFFFF5252);
+        // iOS system palette (dark / light)
+        int bg       = col(0xFFF2F2F7, 0xFF000000);
+        int card     = col(0xFFFFFFFF, 0xFF1C1C1E);
+        int pressBg  = col(0xFFE5E5EA, 0xFF2C2C2E);
+        int divider  = col(0xFFC6C6C8, 0xFF38383A);
+        int fg       = col(0xFF000000, 0xFFFFFFFF);
+        int sub      = col(0xFF6E6E73, 0xFF8E8E93);
+        int accent   = col(0xFF007AFF, 0xFF0A84FF);
+        int litDot   = col(0xFFFF9500, 0xFFFF9F0A);
+        int unlitDot = col(0xFFD1D1D6, 0xFF3A3A3C);
+        int warn     = col(0xFFFF3B30, 0xFFFF453A);
 
         cv.drawColor(bg);
 
@@ -433,7 +433,7 @@ final class HomeView extends View {
     private void drawGauge(Canvas cv, int card, int divider, int fg, int sub, int accent,
                            int litDot, int unlitDot, int warn) {
         String shape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
-        int carColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFC62828);
+        int carColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFFF3B30);
         boolean mph = "mph".equals(Prefs.str(c, Prefs.UNITS, "kmh"));
         gauge.draw(cv, gaugeRect, trip.displaySpeedKmh(), Prefs.integer(c, Prefs.SPEED_LIMIT, 0),
                 mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn);
@@ -447,15 +447,15 @@ final class HomeView extends View {
 
         // 1. Map / Work / Home
         mapCardRect.set(x, y, x + w, y + mapH);
-        drawRound(cv, mapCardRect, dp(14), card);
+        drawRound(cv, mapCardRect, dp(22), card);
         float splitY = mapCardRect.top + mapH * 0.64f;
         mapTopRect.set(x, y, x + w, splitY);
         workRect.set(x, splitY, x + w / 2f, mapCardRect.bottom);
         homeRect.set(x + w / 2f, splitY, x + w, mapCardRect.bottom);
 
-        if (pressed == HIT_MAP) drawRoundTop(cv, mapTopRect, dp(14), pressBg);
-        if (pressed == HIT_WORK) drawRoundBottomLeft(cv, workRect, dp(14), pressBg);
-        if (pressed == HIT_HOME) drawRoundBottomRight(cv, homeRect, dp(14), pressBg);
+        if (pressed == HIT_MAP) drawRoundTop(cv, mapTopRect, dp(22), pressBg);
+        if (pressed == HIT_WORK) drawRoundBottomLeft(cv, workRect, dp(22), pressBg);
+        if (pressed == HIT_HOME) drawRoundBottomRight(cv, homeRect, dp(22), pressBg);
 
         // Dividers
         paint.setColor(divider);
@@ -492,14 +492,14 @@ final class HomeView extends View {
         // 2. AQI & Weather card
         float wy = mapCardRect.bottom + gap;
         wxCardRect.set(x, wy, x + w, wy + wxH);
-        drawRound(cv, wxCardRect, dp(14), pressed == HIT_AQI_WX ? pressBg : card);
+        drawRound(cv, wxCardRect, dp(22), pressed == HIT_AQI_WX ? pressBg : card);
 
         // Colored AQI stripe on left edge (clipped inside rounded rect)
         int aqiVal = wx.aqiNum;
         int aqiColor = aqiColor(aqiVal);
         cv.save();
         path.reset();
-        path.addRoundRect(wxCardRect, dp(14), dp(14), Path.Direction.CW);
+        path.addRoundRect(wxCardRect, dp(22), dp(22), Path.Direction.CW);
         cv.clipPath(path);
         paint.setColor(aqiColor);
         cv.drawRect(wxCardRect.left, wxCardRect.top, wxCardRect.left + dp(8), wxCardRect.bottom, paint);
@@ -543,13 +543,13 @@ final class HomeView extends View {
         // 3. Utility card (Parking timer + Fuel station while parked; Fuel station + Parking while driving)
         float uy = wxCardRect.bottom + gap;
         utilCardRect.set(x, uy, x + w, uy + utilH);
-        drawRound(cv, utilCardRect, dp(14), card);
+        drawRound(cv, utilCardRect, dp(22), card);
         float uMidY = utilCardRect.centerY();
         utilTopRect.set(x, uy, x + w, uMidY);
         utilBotRect.set(x, uMidY, x + w, utilCardRect.bottom);
 
-        if (pressed == HIT_UTIL_TOP) drawRoundTop(cv, utilTopRect, dp(14), pressBg);
-        if (pressed == HIT_UTIL_BOT) drawRoundBottom(cv, utilBotRect, dp(14), pressBg);
+        if (pressed == HIT_UTIL_TOP) drawRoundTop(cv, utilTopRect, dp(22), pressBg);
+        if (pressed == HIT_UTIL_BOT) drawRoundBottom(cv, utilBotRect, dp(22), pressBg);
 
         paint.setColor(divider);
         paint.setStrokeWidth(dp(1));
@@ -595,7 +595,7 @@ final class HomeView extends View {
     boolean isOverlayOpen() { return drawerOpen || carPickerOpen; }
 
     private void drawMediaCard(Canvas cv, RectF r, int card, int pressBg, int fg, int sub, int accent) {
-        drawRound(cv, r, dp(14), card);
+        drawRound(cv, r, dp(22), card);
         String title = media.title();
         String app = media.appLabel();
         boolean hasTrack = title != null && !title.trim().isEmpty();
@@ -612,7 +612,7 @@ final class HomeView extends View {
             // Draw video thumbnail / album artwork center-cropped inside the rounded media card
             cv.save();
             path.reset();
-            path.addRoundRect(r, dp(14), dp(14), Path.Direction.CW);
+            path.addRoundRect(r, dp(22), dp(22), Path.Direction.CW);
             cv.clipPath(path);
 
             float bw = art.getWidth(), bh = art.getHeight();
@@ -630,9 +630,9 @@ final class HomeView extends View {
                 mediaScrimKey = sk;
                 mediaScrim = new android.graphics.LinearGradient(
                         0, r.top, 0, r.bottom,
-                        new int[]{videoMode ? 0xB80A0808 : (night ? 0xCC171313 : 0xD0DCDCD6),
-                                videoMode ? 0x550A0808 : (night ? 0xAA171313 : 0xBBDCDBD5),
-                                videoMode ? 0xD40A0808 : (night ? 0xE6171313 : 0xE8DCDCD6)},
+                        new int[]{videoMode ? 0xB8000000 : (night ? 0xCC1C1C1E : 0xD0FFFFFF),
+                                videoMode ? 0x55000000 : (night ? 0xAA1C1C1E : 0xBBF2F2F7),
+                                videoMode ? 0xD4000000 : (night ? 0xE61C1C1E : 0xE8FFFFFF)},
                         new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP);
             }
             paint.setShader(mediaScrim);
@@ -641,9 +641,9 @@ final class HomeView extends View {
             cv.restore();
 
             if (videoMode) {
-                titleCol = 0xFFF2ECE4;
-                subCol = 0xFFD8D0C6;
-                ctrlCol = 0xFFD4BE82;
+                titleCol = 0xFFFFFFFF;
+                subCol = 0xFFD1D1D6;
+                ctrlCol = col(0xFF007AFF, 0xFF0A84FF);
             }
         }
 
@@ -702,7 +702,7 @@ final class HomeView extends View {
 
     private void drawMuteCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent, int warn) {
         boolean muted = actions.isMuted();
-        drawRound(cv, r, dp(14), pressed == HIT_MUTE ? pressBg : card);
+        drawRound(cv, r, dp(22), pressed == HIT_MUTE ? pressBg : card);
         float iconSz = Math.min(dp(30), r.height() * 0.40f);
         String label = muted ? "Muted" : "Mute";
         text.setTypeface(boldFace);
@@ -718,7 +718,7 @@ final class HomeView extends View {
     }
 
     private void drawVolButton(Canvas cv, RectF r, int card, int pressBg, int fg, boolean up) {
-        drawRound(cv, r, dp(14), pressed == (up ? HIT_VOL_UP : HIT_VOL_DOWN) ? pressBg : card);
+        drawRound(cv, r, dp(22), pressed == (up ? HIT_VOL_UP : HIT_VOL_DOWN) ? pressBg : card);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(dp(2f));
         stroke.setColor(fg);
@@ -738,7 +738,7 @@ final class HomeView extends View {
     }
 
     private void drawRestartCard(Canvas cv, RectF r, int card, int pressBg, int fg, int sub) {
-        drawRound(cv, r, dp(14), pressed == HIT_RESTART ? pressBg : card);
+        drawRound(cv, r, dp(22), pressed == HIT_RESTART ? pressBg : card);
         float iconSz = Math.min(dp(20), r.height() * 0.45f);
         float cx = r.left + dp(18) + iconSz / 2f;
         float cy = r.centerY();
@@ -762,7 +762,7 @@ final class HomeView extends View {
     }
 
     private void drawIconsCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent) {
-        drawRound(cv, r, dp(14), card);
+        drawRound(cv, r, dp(22), card);
         float cw = r.width() / 3f;
         float ch = r.height() / 2f;
         float iconSz = Math.min(dp(28), Math.min(cw, ch) * 0.32f);
@@ -811,27 +811,31 @@ final class HomeView extends View {
         return fallback;
     }
 
-    // ---- All Apps Drawer (warm theme matching the dashboard) ----
+    // ---- All Apps Drawer (iOS-style grouped cards) ----
     private void drawDrawerOverlay(Canvas cv, int w, int h, int bg, int card, int pressBg,
                                    int divider, int fg, int sub, int accent) {
         cv.drawColor(bg);
         float pad = dp(12), gap = dp(8), barH = dp(46);
-        String[] labels = {"Your car", "Engine", "Settings", "Stock home", "Close"};
-        float closeW = dp(86);
-        float pillW = (w - pad * 2 - closeW - gap * 4) / 4f;
-        for (int i = 0; i < 4; i++) {
+        String[] labels = {"Settings", "Stock home", "Close"};
+        float closeW = dp(110);
+        float pillW = (w - pad * 2 - closeW - gap * 2) / 2f;
+        for (int i = 0; i < 5; i++) drawerBtns[i].setEmpty();
+        for (int i = 0; i < 2; i++) {
             float bx = pad + i * (pillW + gap);
-            drawerBtns[i].set(bx, pad, bx + pillW, pad + barH);
+            // map to indices 2=Settings,3=Stock home in hit IDs for compatibility
+            drawerBtns[i + 2].set(bx, pad, bx + pillW, pad + barH);
         }
         drawerBtns[4].set(w - pad - closeW, pad, w - pad, pad + barH);
 
-        for (int i = 0; i < 5; i++) {
-            drawRound(cv, drawerBtns[i], dp(12), pressed == HIT_DRAWER_CAR + i ? pressBg : card);
+        int[] drawIdx = {2, 3, 4};
+        for (int k = 0; k < drawIdx.length; k++) {
+            int i = drawIdx[k];
+            drawRound(cv, drawerBtns[i], dp(22), pressed == HIT_DRAWER_CAR + i ? pressBg : card);
             text.setTextAlign(Paint.Align.CENTER);
             text.setTypeface(boldFace);
             text.setTextSize(dp(14));
             text.setColor(i == 4 ? accent : fg);
-            cv.drawText(labels[i], drawerBtns[i].centerX(), drawerBtns[i].centerY() + dp(5), text);
+            cv.drawText(labels[k], drawerBtns[i].centerX(), drawerBtns[i].centerY() + dp(5), text);
         }
 
         if (drawerApps == null) drawerApps = Apps.launchableApps(c);
@@ -856,7 +860,7 @@ final class HomeView extends View {
             drawerAppRects.add(r);
             Apps.AppItem app = drawerApps.get(idx);
             boolean isHidden = hidden.contains(app.id());
-            drawRound(cv, r, dp(14), card);
+            drawRound(cv, r, dp(22), card);
             Drawable d = app.icon(c.getPackageManager());
             if (d != null) {
                 int s = (int) dp(34);
@@ -904,7 +908,7 @@ final class HomeView extends View {
         drawCloseIcon(cv, carCloseRect.centerX(), carCloseRect.centerY(), dp(24), accent);
 
         String curShape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
-        int curColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFC62828);
+        int curColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFFF3B30);
 
         float shapeTop = panel.top + headH;
         float shapeH = (panel.height() - headH) * 0.44f;
@@ -1319,7 +1323,7 @@ final class HomeView extends View {
         if (aqi <= 100) return 0xFF9CCC65;
         if (aqi <= 150) return 0xFFFFB300;
         if (aqi <= 200) return 0xFFF4511E;
-        return 0xFFC62828;
+        return col(0xFFFF3B30, 0xFFFF453A);
     }
 
     private static String aqiLabel(int aqi) {

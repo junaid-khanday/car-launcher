@@ -26,14 +26,15 @@ final class ThemePalette {
 
     private ThemePalette(boolean night) {
         this.night = night;
-        this.bg      = night ? 0xFF0A0808 : 0xFFC9C8C3;
-        this.card    = night ? 0xFF171313 : 0xFFDCDCD6;
-        this.press   = night ? 0xFF241E1E : 0xFFCFCFC7;
-        this.divider = night ? 0xFF2A2422 : 0xFFB8B7B0;
-        this.fg      = night ? 0xFFF2ECE4 : 0xFF181512;
-        this.sub     = night ? 0xFFA69C91 : 0xFF47433B;
-        this.accent  = night ? 0xFFD4BE82 : 0xFF5C5530;
-        this.warn    = night ? 0xFFFF5252 : 0xFFC62828;
+        // iOS system grouped colours (dark / light)
+        this.bg      = night ? 0xFF000000 : 0xFFF2F2F7;
+        this.card    = night ? 0xFF1C1C1E : 0xFFFFFFFF;
+        this.press   = night ? 0xFF2C2C2E : 0xFFE5E5EA;
+        this.divider = night ? 0xFF38383A : 0xFFC6C6C8;
+        this.fg      = night ? 0xFFFFFFFF : 0xFF000000;
+        this.sub     = night ? 0xFF8E8E93 : 0xFF6E6E73;
+        this.accent  = night ? 0xFF0A84FF : 0xFF007AFF;
+        this.warn    = night ? 0xFFFF453A : 0xFFFF3B30;
     }
 
     static ThemePalette of(Context c) {
@@ -62,39 +63,43 @@ final class ThemePalette {
     View dividerLine(Context c) {
         View v = new View(c);
         v.setBackgroundColor(divider);
-        v.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, (int) dp(c, 1))));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, (int) dp(c, 0.5f)));
+        lp.leftMargin = (int) dp(c, 16);
+        v.setLayoutParams(lp);
         return v;
     }
 
-    /** Creates a rounded card header matching the launcher's "Title | ×" overlays. */
+    /** iOS-style navigation bar: "‹  BACK" on the left, centered bold title. */
     LinearLayout header(Context c, String title, View.OnClickListener onClose) {
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int h = (int) dp(c, 64);
+        int h = (int) dp(c, 56);
         row.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h));
+
+        TextView back = new TextView(c);
+        back.setText("‹  BACK");
+        back.setTextSize(17);
+        back.setTextColor(accent);
+        back.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        back.setGravity(Gravity.CENTER_VERTICAL);
+        back.setPadding((int) dp(c, 16), 0, (int) dp(c, 10), 0);
+        back.setOnClickListener(onClose);
+        row.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         TextView tv = new TextView(c);
         tv.setText(title);
-        tv.setTextSize(28);
+        tv.setTextSize(19);
         tv.setTextColor(fg);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        tv.setPadding((int) dp(c, 22), 0, (int) dp(c, 12), 0);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        row.addView(tv, tlp);
+        row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        View sep = new View(c);
-        sep.setBackgroundColor(divider);
-        row.addView(sep, new LinearLayout.LayoutParams(Math.max(1, (int) dp(c, 1)), ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView close = new TextView(c);
-        close.setText("×");
-        close.setTextSize(34);
-        close.setTextColor(accent);
-        close.setGravity(Gravity.CENTER);
-        close.setOnClickListener(onClose);
-        row.addView(close, new LinearLayout.LayoutParams((int) dp(c, 72), ViewGroup.LayoutParams.MATCH_PARENT));
+        View spacer = new View(c);
+        row.addView(spacer, new LinearLayout.LayoutParams((int) dp(c, 76), 1));
 
         return row;
     }

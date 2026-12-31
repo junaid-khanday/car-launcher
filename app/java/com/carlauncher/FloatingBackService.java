@@ -105,7 +105,7 @@ public final class FloatingBackService extends Service {
 
         TextView v = new TextView(this);
         v.setText("<  BACK");
-        v.setTextColor(0xFF4DD0E1);
+        v.setTextColor(0xFF0A84FF);
         v.setTextSize(16);
         v.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();

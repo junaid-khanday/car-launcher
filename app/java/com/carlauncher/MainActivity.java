@@ -694,7 +694,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(13);
-        tv.setTextColor(0xFFD4BE82);
+        tv.setTextColor(0xFF0A84FF);
         tv.setGravity(Gravity.CENTER);
         tv.setOnClickListener(click);
         return tv;
@@ -704,11 +704,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(15);
-        tv.setTextColor(0xFFD4BE82);
+        tv.setTextColor(0xFF0A84FF);
         tv.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xCC171313);
-        bg.setStroke(Math.max(1, (int) dp(1)), 0x55D4BE82);
+        bg.setColor(0xE61C1C1E);
+        bg.setStroke(Math.max(1, (int) dp(1)), 0x550A84FF);
         bg.setCornerRadius(dp(15));
         tv.setBackground(bg);
         tv.setOnClickListener(click);
@@ -822,10 +822,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(14);
-        tv.setTextColor(0xFFD4BE82);
+        tv.setTextColor(0xFF0A84FF);
         tv.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF241E1E);
+        bg.setColor(0xFF2C2C2E);
         bg.setCornerRadius(dp(6));
         tv.setBackground(bg);
         tv.setOnClickListener(click);
@@ -1121,7 +1121,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
         final float rad = dp(14);
         mapHost = new FrameLayout(this);
-        mapHost.setBackgroundColor(0xFFE5E3DF);
+        mapHost.setBackgroundColor(0xFFF2F2F7);
         mapHost.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View v, Outline outline) {
                 outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), mapFullscreen ? 0f : rad);
@@ -1147,7 +1147,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 if (navVoice != null) navVoice.stop();
             }
         }, "carTap");
-        mapWeb.setBackgroundColor(0xFFE5E3DF);
+        mapWeb.setBackgroundColor(0xFFF2F2F7);
         WebSettings ws = mapWeb.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -1247,19 +1247,19 @@ public final class MainActivity extends android.app.Activity implements HomeView
         navBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         navBox.setPadding((int) dp(10), (int) dp(5), (int) dp(10), (int) dp(5));
         GradientDrawable navBg = new GradientDrawable();
-        navBg.setColor(0xD9171313);
-        navBg.setStroke(Math.max(1, (int) dp(1)), 0x55D4BE82);
+        navBg.setColor(0xEB1C1C1E);
+        navBg.setStroke(Math.max(1, (int) dp(1)), 0x550A84FF);
         navBg.setCornerRadius(dp(9));
         navBox.setBackground(navBg);
         navBox.setElevation(dp(6));
         navBox.setVisibility(View.GONE);
         TextView navMain = new TextView(this);
-        navMain.setTextColor(0xFFF2ECE4);
+        navMain.setTextColor(0xFFFFFFFF);
         navMain.setTextSize(11);
         navMain.setSingleLine(true);
         navMain.setEllipsize(android.text.TextUtils.TruncateAt.END);
         TextView navSub = new TextView(this);
-        navSub.setTextColor(0xFFB9B0A6);
+        navSub.setTextColor(0xFF8E8E93);
         navSub.setTextSize(9);
         navSub.setSingleLine(true);
         navSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1539,25 +1539,34 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @Override public void openEngine() { startActivity(new Intent(this, EngineActivity.class)); }
 
     @Override public void openAqiPage() {
-        if (trip != null && trip.hasCoords()) {
-            String url = "https://www.google.com/search?q=aqi+near+me";
-            openInCardMap(null);
-            if (mapWeb != null) mapWeb.loadUrl(url);
-        } else {
-            openInCardMap(null);
-            if (mapWeb != null) mapWeb.loadUrl("https://www.google.com/search?q=air+quality+near+me");
-        }
-    }
-    @Override public void openWeatherPage() {
+        String region = Prefs.str(this, Prefs.REGION, "").trim();
+        String q;
         if (trip != null && trip.hasCoords()) {
             String lat = String.format(java.util.Locale.US, "%.5f", trip.latitude());
             String lon = String.format(java.util.Locale.US, "%.5f", trip.longitude());
-            openInCardMap(null);
-            if (mapWeb != null) mapWeb.loadUrl("https://www.google.com/search?q=weather+" + lat + "," + lon);
+            q = "https://www.google.com/search?q=aqi+" + android.net.Uri.encode(lat + "," + lon);
+        } else if (!region.isEmpty()) {
+            q = "https://www.google.com/search?q=aqi+" + android.net.Uri.encode(region);
         } else {
-            openInCardMap(null);
-            if (mapWeb != null) mapWeb.loadUrl("https://www.google.com/search?q=weather");
+            q = "https://www.google.com/search?q=air+quality+near+me";
         }
+        openInCardMap(null);
+        if (mapWeb != null) mapWeb.loadUrl(q);
+    }
+    @Override public void openWeatherPage() {
+        String region = Prefs.str(this, Prefs.REGION, "").trim();
+        String q;
+        if (trip != null && trip.hasCoords()) {
+            String lat = String.format(java.util.Locale.US, "%.5f", trip.latitude());
+            String lon = String.format(java.util.Locale.US, "%.5f", trip.longitude());
+            q = "https://www.google.com/search?q=weather+" + android.net.Uri.encode(lat + "," + lon);
+        } else if (!region.isEmpty()) {
+            q = "https://www.google.com/search?q=weather+" + android.net.Uri.encode(region);
+        } else {
+            q = "https://www.google.com/search?q=weather";
+        }
+        openInCardMap(null);
+        if (mapWeb != null) mapWeb.loadUrl(q);
     }
 
     @Override public void beginPickGeo(final String prefKey, final String label) {

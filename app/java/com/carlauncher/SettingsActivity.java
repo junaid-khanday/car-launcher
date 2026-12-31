@@ -36,7 +36,24 @@ public final class SettingsActivity extends Activity {
     private LinearLayout root;
     private LinearLayout currentCard;
     private int currentCardRows;
+    private int searchHits;
+    private String openSection = null;
+    private String searchQuery = "";
+    private String pendingSection = "";
     private ThemePalette pal;
+
+    private static final String[] SECTIONS = {
+            "Display & look", "Region & location", "Welcome sound", "Driving",
+            "Shortcuts", "Engine & tools", "Permissions", "Home & safety", "Topway T5 MCU & CAN"
+    };
+
+    private boolean searching() { return searchQuery != null && !searchQuery.isEmpty(); }
+
+    @Override public void onBackPressed() {
+        if (searching()) { searchQuery = ""; rebuild(); return; }
+        if (openSection != null) { openSection = null; rebuild(); return; }
+        super.onBackPressed();
+    }
 
     private float dp(float v) { return ThemePalette.dp(this, v); }
 
@@ -48,8 +65,8 @@ public final class SettingsActivity extends Activity {
         sv.setFillViewport(true);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) dp(12);
-        root.setPadding(pad, pad, pad, (int) dp(24));
+        int pad = (int) dp(16);
+        root.setPadding(pad, (int) dp(6), pad, (int) dp(28));
         sv.addView(root);
         setContentView(sv);
 
@@ -81,11 +98,17 @@ public final class SettingsActivity extends Activity {
         root.removeAllViews();
         currentCard = null;
         currentCardRows = 0;
+        searchHits = 0;
 
-        // Top rounded header card: "Settings | ×" (matching launcher overlays)
+        // Top rounded header card with "< BACK" on every screen
         LinearLayout headerCard = makeCard(0);
-        headerCard.addView(pal.header(this, "Settings", v -> finish()));
+        headerCard.addView(settingsHeader());
         root.addView(headerCard);
+
+        if (openSection == null && !searching()) {
+            drawSectionMenu();
+            return;
+        }
 
         // ---- Display & look ----
         section("Display & look");
@@ -176,6 +199,12 @@ public final class SettingsActivity extends Activity {
             rebuild();
         });
 
+        // ---- Region & location ----
+        section("Region & location");
+        row("Region / city", "Used for AQI/weather when GPS is unavailable", shortText(Prefs.REGION), v -> promptGeo(Prefs.REGION, "Region / city (e.g. Srinagar, J&K)"));
+        row("Home address", null, shortText(Prefs.HOME_GEO), v -> promptGeo(Prefs.HOME_GEO, "Home address / geo"));
+        row("Work address", null, shortText(Prefs.WORK_GEO), v -> promptGeo(Prefs.WORK_GEO, "Work address / geo"));
+
         // ---- Driving ----
         section("Driving");
         row("Speed units", null, "kmh".equals(Prefs.str(this, Prefs.UNITS, "kmh")) ? "km/h" : "mph", v -> {
@@ -236,8 +265,6 @@ public final class SettingsActivity extends Activity {
 
         // ---- Shortcuts ----
         section("Shortcuts");
-        row("Home address", null, shortText(Prefs.HOME_GEO), v -> promptGeo(Prefs.HOME_GEO, "Home address / geo"));
-        row("Work address", null, shortText(Prefs.WORK_GEO), v -> promptGeo(Prefs.WORK_GEO, "Work address / geo"));
         row("Android Auto", null, autoLabel(), v -> chooseAuto());
         row("Navigation app", "App opened by the Map card", mapsLabel(), v -> chooseMapsApp());
         row("Videos shortcut", "Icon 1 (long-press on home to change)", Shortcuts.buttonLabel(this, 0), v -> pickButton(0));
@@ -319,12 +346,23 @@ public final class SettingsActivity extends Activity {
         field("Gear extra", Prefs.MCU_GEAR_EXTRA, "e.g. gear");
         field("RPM extra", Prefs.MCU_RPM_EXTRA, "e.g. rpm");
         field("ILL / headlight extra", Prefs.MCU_ILL_EXTRA, "e.g. illumination");
+
+        if (searching() && searchHits == 0) {
+            LinearLayout card = makeCard(10);
+            TextView none = new TextView(this);
+            none.setText("No settings found for \"" + searchQuery + "\". Try region, theme, brightness, speed limit.");
+            none.setTextSize(14);
+            none.setTextColor(pal.sub);
+            none.setPadding((int) dp(20), (int) dp(18), (int) dp(20), (int) dp(18));
+            card.addView(none);
+            root.addView(card);
+        }
     }
 
     private LinearLayout makeCard(int topMarginDp) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pal.cardBg(this, 14));
+        card.setBackground(pal.cardBg(this, 12));
         card.setClipToOutline(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -333,29 +371,191 @@ public final class SettingsActivity extends Activity {
         return card;
     }
 
-    private void section(String title) {
-        TextView t = new TextView(this);
-        t.setText(title.toUpperCase());
-        t.setTextSize(12);
-        t.setLetterSpacing(0.08f);
-        t.setTextColor(pal.accent);
-        t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        t.setPadding((int) dp(8), (int) dp(18), (int) dp(8), (int) dp(6));
-        root.addView(t);
+    private LinearLayout settingsHeader() {
+        String title = searching() ? "Search results" : (openSection == null ? "Settings" : openSection);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(pal.bg);
 
-        currentCard = makeCard(0);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) dp(48)));
+
+        TextView back = new TextView(this);
+        back.setText("‹  BACK");
+        back.setTextSize(17);
+        back.setTextColor(pal.accent);
+        back.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        back.setGravity(Gravity.CENTER_VERTICAL);
+        back.setPadding((int) dp(4), 0, (int) dp(10), 0);
+        back.setOnClickListener(v -> onBackPressed());
+        row.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView spacer = new TextView(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView search = new TextView(this);
+        search.setText("Search");
+        search.setTextSize(15);
+        search.setTextColor(pal.accent);
+        search.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        search.setGravity(Gravity.CENTER);
+        search.setPadding((int) dp(8), 0, (int) dp(4), 0);
+        search.setOnClickListener(v -> promptSearch());
+        row.addView(search, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        wrap.addView(row);
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(openSection == null && !searching() ? 30 : 24);
+        t.setTextColor(pal.fg);
+        t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setPadding((int) dp(4), 0, (int) dp(4), (int) dp(10));
+        wrap.addView(t);
+        return wrap;
+    }
+
+    private void drawSectionMenu() {
+        LinearLayout searchCard = makeCard(2);
+        LinearLayout sRow = new LinearLayout(this);
+        sRow.setOrientation(LinearLayout.HORIZONTAL);
+        sRow.setGravity(Gravity.CENTER_VERTICAL);
+        sRow.setPadding((int) dp(12), (int) dp(10), (int) dp(12), (int) dp(10));
+        sRow.setClickable(true);
+        sRow.setBackground(rowRipple());
+        sRow.setOnClickListener(v -> promptSearch());
+        TextView magn = new TextView(this);
+        magn.setText("\u2315");
+        magn.setTextSize(19);
+        magn.setTextColor(pal.sub);
+        magn.setPadding(0, 0, (int) dp(10), 0);
+        sRow.addView(magn);
+        TextView sLabel = new TextView(this);
+        sLabel.setText("Search");
+        sLabel.setTextSize(16);
+        sLabel.setTextColor(pal.sub);
+        sRow.addView(sLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        searchCard.addView(sRow);
+        root.addView(searchCard);
+
+        for (String title : SECTIONS) {
+            LinearLayout card = makeCard(10);
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding((int) dp(20), (int) dp(16), (int) dp(20), (int) dp(16));
+            line.setClickable(true);
+            line.setFocusable(true);
+            line.setBackground(rowRipple());
+            line.setOnClickListener(v -> {
+                openSection = title;
+                searchQuery = "";
+                rebuild();
+            });
+
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            TextView t = new TextView(this);
+            t.setText(title);
+            t.setTextSize(17);
+            t.setTextColor(pal.fg);
+            t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            left.addView(t);
+            TextView sub = new TextView(this);
+            sub.setTextSize(12.5f);
+            sub.setTextColor(pal.sub);
+            sub.setText(sectionSubtitle(title));
+            sub.setPadding(0, (int) dp(2), 0, 0);
+            left.addView(sub);
+            line.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView chev = new TextView(this);
+            chev.setText("\u203A");
+            chev.setTextSize(22);
+            chev.setTextColor(pal.sub);
+            line.addView(chev);
+            card.addView(line);
+            root.addView(card);
+        }
+    }
+
+    private String sectionSubtitle(String title) {
+        if ("Display & look".equals(title)) return "Theme, brightness, fullscreen, clock, car look";
+        if ("Region & location".equals(title)) {
+            String r = Prefs.str(this, Prefs.REGION, "").trim();
+            return "Region / city: " + (r.isEmpty() ? "Not set" : r) + ", Home & Work address";
+        }
+        if ("Welcome sound".equals(title)) return "Greeting, sound file, record, delay";
+        if ("Driving".equals(title)) return "Units, speed limit, weather, trip, boot";
+        if ("Shortcuts".equals(title)) return "Android Auto, Maps, quick icons, hidden apps";
+        if ("Engine & tools".equals(title)) return "OBD-II, Fuel Log, setup & diagnostics";
+        if ("Permissions".equals(title)) return "GPS and song access";
+        if ("Home & safety".equals(title)) return "Floating Back, default Home, ADB";
+        return "MCU broadcast keys for steering/gear/RPM";
+    }
+
+    private void promptSearch() {
+        final EditText et = new EditText(this);
+        et.setHint("Search e.g. region, theme, brightness, speed limit");
+        et.setSingleLine(true);
+        et.setText(searchQuery);
+        new AlertDialog.Builder(this).setTitle("Search settings").setView(et)
+                .setPositiveButton("Search", (d, w) -> {
+                    searchQuery = et.getText().toString().trim().toLowerCase(java.util.Locale.US);
+                    openSection = null;
+                    rebuild();
+                })
+                .setNeutralButton("Clear", (d, w) -> { searchQuery = ""; rebuild(); })
+                .setNegativeButton("<  BACK", null)
+                .show();
+    }
+
+    private boolean matchesSearch(String label, String subtitle, String value) {
+        if (!searching()) return true;
+        String hay = ((label == null ? "" : label) + " " + (subtitle == null ? "" : subtitle)
+                + " " + (value == null ? "" : value) + " " + pendingSection).toLowerCase(java.util.Locale.US);
+        return hay.contains(searchQuery);
+    }
+
+    private void section(String title) {
+        pendingSection = title;
+        final boolean open = searching() || title.equals(openSection);
+        currentCard = makeCard(searching() ? 8 : 0);
         currentCardRows = 0;
+        currentCard.setVisibility(searching() ? View.GONE : (open ? View.VISIBLE : View.GONE));
         root.addView(currentCard);
     }
 
+    private void ensureSectionLabel() {
+        if (!searching() || currentCardRows != 0 || pendingSection.isEmpty()) return;
+        TextView lbl = new TextView(this);
+        lbl.setText(pendingSection.toUpperCase());
+        lbl.setTextSize(11.5f);
+        lbl.setLetterSpacing(0.06f);
+        lbl.setTextColor(pal.sub);
+        lbl.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        lbl.setPadding((int) dp(16), (int) dp(12), (int) dp(16), (int) dp(2));
+        currentCard.addView(lbl);
+        currentCard.setVisibility(View.VISIBLE);
+    }
+
     private void row(String label, String subtitle, String value, View.OnClickListener click) {
+        if (currentCard == null) return;
+        if (searching()) {
+            if (!matchesSearch(label, subtitle, value)) return;
+            ensureSectionLabel();
+        } else if (currentCard.getVisibility() != View.VISIBLE) return;
+        searchHits++;
         if (currentCardRows > 0) currentCard.addView(pal.dividerLine(this));
         currentCardRows++;
 
         LinearLayout line = new LinearLayout(this);
         line.setOrientation(LinearLayout.HORIZONTAL);
         line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setPadding((int) dp(20), (int) dp(14), (int) dp(20), (int) dp(14));
+        line.setPadding((int) dp(16), (int) dp(13), (int) dp(16), (int) dp(13));
         line.setClickable(true);
         line.setFocusable(true);
         line.setBackground(rowRipple());
@@ -368,7 +568,7 @@ public final class SettingsActivity extends Activity {
 
         TextView titleTv = new TextView(this);
         titleTv.setText(label);
-        titleTv.setTextSize(17);
+        titleTv.setTextSize(16.5f);
         titleTv.setTextColor(pal.fg);
         titleTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         left.addView(titleTv);
@@ -383,16 +583,44 @@ public final class SettingsActivity extends Activity {
         }
         line.addView(left, llp);
 
-        TextView valTv = new TextView(this);
-        valTv.setText(value);
-        valTv.setTextSize(15);
-        valTv.setTextColor(pal.accent);
-        valTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        valTv.setGravity(Gravity.END);
-        line.addView(valTv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boolean isSwitch = "On".equals(value) || "Off".equals(value);
+        if (isSwitch) {
+            line.addView(iosSwitch("On".equals(value)));
+        } else {
+            TextView valTv = new TextView(this);
+            valTv.setText(value);
+            valTv.setTextSize(15);
+            valTv.setTextColor(pal.sub);
+            valTv.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC));
+            valTv.setGravity(Gravity.END);
+            line.addView(valTv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         currentCard.addView(line);
+    }
+
+    private View iosSwitch(boolean on) {
+        int w = (int) dp(50), h = (int) dp(30);
+        GradientDrawable track = new GradientDrawable();
+        track.setCornerRadius(h / 2f);
+        track.setColor(on ? pal.accent : (pal.night ? 0xFF39393D : 0xFFE9E9EA));
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.HORIZONTAL);
+        shell.setGravity(on ? Gravity.END : Gravity.START);
+        shell.setPadding(on ? (int) dp(2) : 0, 0, on ? 0 : (int) dp(2), 0);
+        shell.setBackground(track);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
+        shell.setLayoutParams(lp);
+
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setCornerRadius(dp(13));
+        thumb.setColor(0xFFFFFFFF);
+        View knob = new View(this);
+        knob.setBackground(thumb);
+        knob.setLayoutParams(new LinearLayout.LayoutParams((int) dp(26), (int) dp(26)));
+        shell.addView(knob);
+        return shell;
     }
 
     private StateListDrawable rowRipple() {
@@ -405,6 +633,12 @@ public final class SettingsActivity extends Activity {
     }
 
     private void helpNote(String txt) {
+        if (currentCard == null) return;
+        if (searching()) {
+            if (!matchesSearch(txt, "", "")) return;
+            ensureSectionLabel();
+        } else if (currentCard.getVisibility() != View.VISIBLE) return;
+        searchHits++;
         if (currentCardRows > 0) currentCard.addView(pal.dividerLine(this));
         currentCardRows++;
         TextView t = new TextView(this);
@@ -416,6 +650,12 @@ public final class SettingsActivity extends Activity {
     }
 
     private void field(String label, final String prefKey, String hint) {
+        if (currentCard == null) return;
+        if (searching()) {
+            if (!matchesSearch(label, hint, "")) return;
+            ensureSectionLabel();
+        } else if (currentCard.getVisibility() != View.VISIBLE) return;
+        searchHits++;
         if (currentCardRows > 0) currentCard.addView(pal.dividerLine(this));
         currentCardRows++;
 

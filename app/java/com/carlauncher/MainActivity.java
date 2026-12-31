@@ -268,32 +268,30 @@ public final class MainActivity extends android.app.Activity implements HomeView
         return true;
     }
 
+    // Swift 5-speed manual: R, N, 1..5 (no 6th gear)
     private int gearForSpeed(float kmh) {
         if (kmh < 1f) return 0; // N
-        if (kmh < 10f) return 1;
-        if (kmh < 20f) return 2;
-        if (kmh < 35f) return 3;
-        if (kmh < 55f) return 4;
-        if (kmh < 80f) return 5;
-        return 6;
+        if (kmh < 12f) return 1;
+        if (kmh < 25f) return 2;
+        if (kmh < 42f) return 3;
+        if (kmh < 65f) return 4;
+        return 5;
     }
     private boolean shouldSuggestUp(float kmh, int gear) {
         switch (gear) {
-            case 1: return kmh > 8f;
-            case 2: return kmh > 17f;
-            case 3: return kmh > 30f;
-            case 4: return kmh > 48f;
-            case 5: return kmh > 72f;
-            default: return false;
+            case 1: return kmh > 10f;
+            case 2: return kmh > 22f;
+            case 3: return kmh > 38f;
+            case 4: return kmh > 60f;
+            default: return false; // 5th is top gear
         }
     }
     private boolean shouldSuggestDown(float kmh, int gear) {
         switch (gear) {
-            case 2: return kmh < 11f;
-            case 3: return kmh < 21f;
-            case 4: return kmh < 36f;
-            case 5: return kmh < 56f;
-            case 6: return kmh < 82f;
+            case 2: return kmh < 13f;
+            case 3: return kmh < 26f;
+            case 4: return kmh < 43f;
+            case 5: return kmh < 66f;
             default: return false;
         }
     }
@@ -343,7 +341,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (mapNavSub != null) mapNavSub.setText(sub == null ? "" : sub);
             if (mapNavBox != null) {
                 boolean show = (main != null && !main.isEmpty()) || (sub != null && !sub.isEmpty());
-                mapNavBox.setVisibility((mapOpen && mapFullscreen && show) ? View.VISIBLE : View.GONE);
+                mapNavBox.setVisibility((mapOpen && show) ? View.VISIBLE : View.GONE);
+                if (mapOpen && show) mapNavBox.bringToFront();
             }
         });
     }
@@ -1132,7 +1131,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (navVoice == null) navVoice = new NavVoice(this, (main, sub) -> {
             if (mapNavMain != null) mapNavMain.setText(main);
             if (mapNavSub != null) mapNavSub.setText(sub);
-            if (mapNavBox != null) mapNavBox.setVisibility(main == null || main.isEmpty() ? View.GONE : View.VISIBLE);
+            if (mapNavBox != null) { boolean show = main != null && !main.isEmpty(); mapNavBox.setVisibility(show ? View.VISIBLE : View.GONE); if (show) mapNavBox.bringToFront(); }
         });
         mapWeb = new WebView(this);
         mapWeb.setLayerType(View.LAYER_TYPE_HARDWARE, null);
@@ -1247,20 +1246,21 @@ public final class MainActivity extends android.app.Activity implements HomeView
         navBox.setOrientation(android.widget.LinearLayout.VERTICAL);
         navBox.setPadding((int) dp(10), (int) dp(5), (int) dp(10), (int) dp(5));
         GradientDrawable navBg = new GradientDrawable();
-        navBg.setColor(0xEB1C1C1E);
+        navBg.setColor(0xEE141416);
         navBg.setStroke(Math.max(1, (int) dp(1)), 0x550A84FF);
         navBg.setCornerRadius(dp(9));
         navBox.setBackground(navBg);
-        navBox.setElevation(dp(6));
+        navBox.setElevation(dp(12));
         navBox.setVisibility(View.GONE);
         TextView navMain = new TextView(this);
         navMain.setTextColor(0xFFFFFFFF);
-        navMain.setTextSize(11);
+        navMain.setTextSize(12);
+        navMain.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         navMain.setSingleLine(true);
         navMain.setEllipsize(android.text.TextUtils.TruncateAt.END);
         TextView navSub = new TextView(this);
-        navSub.setTextColor(0xFF8E8E93);
-        navSub.setTextSize(9);
+        navSub.setTextColor(0xFFD1D1D6);
+        navSub.setTextSize(10);
         navSub.setSingleLine(true);
         navSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         navBox.addView(navMain);
@@ -1347,11 +1347,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "var dest='',dm=(document.title||'').match(/Get directions[^]*?\\bto\\s+(.+?)\\s+-\\s+Google Maps/);"
                 + "if(dm)dest=dm[1];"
                 + "else{var di=document.querySelector('input[aria-label*=destination],input[placeholder*=destination]');"
-                + "if(di)dest=di.value||'';}"
+                + "if(di)dest=di.value||'';}if(!dest&&location.pathname.indexOf('/maps/dir/')>=0){var pts=location.pathname.split('/maps/dir/')[1].split('/');if(pts.length>=2&&pts[1]&&!pts[1].startsWith('@')&&!pts[1].startsWith('data='))dest=decodeURIComponent(pts[1].replace(/\\+/g,' '));else{var qp=new URLSearchParams(location.search).get('destination');if(qp)dest=qp;}}"
                 + "var summary='',els2=document.querySelectorAll('div,span,button');"
                 + "for(var q=0;q<els2.length&&!summary;q++){"
                 + "if(els2[q].children.length>4)continue;"
-                + "var tx2=(els2[q].innerText||'').replace(/\\s+/g,' ').trim();"
+                + "var tx2=(els2[q].textContent||'').replace(/\\s+/g,' ').trim();if(tx2.length>140)continue;"
                 + "var sm=tx2.match(/^(?:(?:\\d+\\s*(?:d|day|days))\\s*)?(?:(?:\\d+\\s*(?:h|hr|hrs|hour|hours))\\s*)?(?:\\d+\\s*min)\\b.*/i);"
                 + "if(!sm)sm=tx2.match(/^(?:\\d+\\s*(?:h|hr|hrs|hour|hours))(?:\\s*\\d+\\s*min)?\\b.*/i);"
                 + "if(sm){summary=sm[0].split(/\\b(?:Start|Details|Steps|Preview|Arrive)\\b/)[0].trim().slice(0,140);}}"
@@ -1487,6 +1487,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public boolean isInCardMapOpen() { return mapOpen; }
+    @Override public boolean isRouteActive() { return mapOpen && trip != null && trip.hasFix(); }
+    @Override public float bearingDeg() { return trip == null ? -1f : trip.bearingDeg(); }
 
     @Override public void onOverlayVisibilityChanged() {
         syncVideoOverlay();

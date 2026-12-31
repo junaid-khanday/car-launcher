@@ -131,7 +131,7 @@ final class NavVoice {
                 int remain = routeMeters > 0 ? Math.max(0, routeMeters - (int) Math.round(traveledMeters)) : 0;
                 int mins = routeMeters > 0 && etaMinutes > 0
                         ? Math.max(1, Math.round(etaMinutes * remain / (float) routeMeters))
-                        : etaMinutes;
+                        : (etaMinutes > 0 ? etaMinutes : (remain > 0 ? Math.max(1, Math.round(remain / 650f)) : 0));
                 String d = distancePhrase(remain);
                 String t = timePhrase(mins);
                 mainText = !d.isEmpty() && !t.isEmpty() ? (d + "  ·  " + t)
@@ -316,8 +316,12 @@ final class NavVoice {
             try {
                 TripTracker trip = TripTracker.shared(ctx);
                 double lat = trip.latitude(), lon = trip.longitude();
+                if (lat == 0 || lon == 0) {
+                    lat = Prefs.flt(ctx, Prefs.WX_LAT, 0f);
+                    lon = Prefs.flt(ctx, Prefs.WX_LON, 0f);
+                }
                 double[] dll = resolveDest(d, u);
-                if (lat == 0 || lon == 0 || dll == null) return;
+                if ((lat == 0 && lon == 0) || dll == null) return;
                 String path = "/route/v1/driving/" + lon + "," + lat + ";" + dll[1] + "," + dll[0]
                         + "?steps=true&overview=false";
                 String json = get("https://router.project-osrm.org" + path, 5000);

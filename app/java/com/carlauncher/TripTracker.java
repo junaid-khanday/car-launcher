@@ -41,6 +41,7 @@ final class TripTracker implements LocationListener {
     private long pauseStartMs;
     private float smoothSpeedMps;
     private long lastSmoothMs;
+    private float bearingDeg = -1f;
 
     // Demo/simulation
     private final Handler simHandler = new Handler(Looper.getMainLooper());
@@ -177,6 +178,7 @@ final class TripTracker implements LocationListener {
     double latitude() { return last == null ? 0 : last.getLatitude(); }
     double longitude() { return last == null ? 0 : last.getLongitude(); }
     boolean hasCoords() { return last != null; }
+    float bearingDeg() { return bearingDeg; }
 
     @Override public void onLocationChanged(Location loc) {
         if (loc == null) return;
@@ -220,6 +222,8 @@ final class TripTracker implements LocationListener {
         } else {
             speedMps = 0;
         }
+        if (loc.hasBearing()) bearingDeg = loc.getBearing();
+        else if (last != null && last.distanceTo(loc) > 2f) bearingDeg = last.bearingTo(loc);
         last = loc;
         // Smooth displayed speed so the needle/number feels like a real cluster (no jumpy GPS noise).
         if (lastSmoothMs <= 0) {
@@ -272,6 +276,7 @@ final class TripTracker implements LocationListener {
                 if (km <= 0.0001f) { stopSimulation(); return; }
                 float actualMinutes = (km / speed) * 60f;
                 addDrive(km, actualMinutes, speed);
+                bearingDeg = 90f + (float) Math.sin(simPhase * 0.35f) * 25f;
                 simRemainingKm -= km;
                 simHandler.postDelayed(this, 1000);
             }

@@ -1,10 +1,11 @@
 package com.carlauncher;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
@@ -17,6 +18,8 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,15 +35,22 @@ public final class SettingsActivity extends Activity {
     private static final int REQ_BUTTON = 100, REQ_CAR_PHOTO = 200,
             REQ_VOICE_RECORD = 201, REQ_VOICE_FILE = 203, REQ_AUTO_PICK = 202;
     private static final String[] COLOR_NAMES = {"White", "Silver", "Grey", "Black", "Red", "Blue", "Green", "Orange"};
+    private static final int TEXT = InputType.TYPE_CLASS_TEXT;
+    private static final int NUMBER = InputType.TYPE_CLASS_NUMBER;
+    private static final int DECIMAL = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
 
     private LinearLayout root;
+    private LinearLayout contentRoot;
     private LinearLayout currentCard;
     private int currentCardRows;
     private int searchHits;
     private String openSection = null;
     private String searchQuery = "";
+    private boolean searchOpen;
+    private EditText searchField;
     private String pendingSection = "";
     private ThemePalette pal;
+    private Dialog sheet;
 
     private static final String[] SECTIONS = {
             "Display & look", "Region & location", "Welcome sound", "Driving",
@@ -50,6 +60,8 @@ public final class SettingsActivity extends Activity {
     private boolean searching() { return searchQuery != null && !searchQuery.isEmpty(); }
 
     @Override public void onBackPressed() {
+        if (sheet != null && sheet.isShowing()) { dismissSheet(); return; }
+        if (searchOpen) { searchOpen = false; searchQuery = ""; rebuild(); return; }
         if (searching()) { searchQuery = ""; rebuild(); return; }
         if (openSection != null) { openSection = null; rebuild(); return; }
         super.onBackPressed();
@@ -80,6 +92,11 @@ public final class SettingsActivity extends Activity {
         rebuild();
     }
 
+    @Override protected void onDestroy() {
+        dismissSheet();
+        super.onDestroy();
+    }
+
     private void applyWindowMode() {
         if (Prefs.bool(this, Prefs.IMMERSIVE, true)) {
             getWindow().getDecorView().setSystemUiVisibility(
@@ -96,14 +113,26 @@ public final class SettingsActivity extends Activity {
         getWindow().getDecorView().setBackgroundColor(pal.bg);
         root.setBackgroundColor(pal.bg);
         root.removeAllViews();
-        currentCard = null;
-        currentCardRows = 0;
-        searchHits = 0;
 
         // Top rounded header card with "< BACK" on every screen
         LinearLayout headerCard = makeCard(0);
         headerCard.addView(settingsHeader());
         root.addView(headerCard);
+
+        if (searchOpen) root.addView(searchBar());
+
+        contentRoot = new LinearLayout(this);
+        contentRoot.setOrientation(LinearLayout.VERTICAL);
+        root.addView(contentRoot);
+        renderContent();
+    }
+
+    /** Re-renders only the settings list so inline search keeps focus while typing. */
+    private void renderContent() {
+        contentRoot.removeAllViews();
+        currentCard = null;
+        currentCardRows = 0;
+        searchHits = 0;
 
         if (openSection == null && !searching()) {
             drawSectionMenu();
@@ -234,26 +263,26 @@ public final class SettingsActivity extends Activity {
             rebuild();
         });
         row("Reset distance stats", "Clear today, 7-day and total km", "Reset", v ->
-                new AlertDialog.Builder(this).setTitle("Reset distance stats?")
-                        .setMessage("This clears today, last 7 days, since installed and current trip distance.")
-                        .setPositiveButton("Reset", (d, w) -> {
+                iosConfirm("Reset distance stats?",
+                        "This clears today, last 7 days, since installed and current trip distance.",
+                        "Reset", () -> {
                             TripTracker.shared(this).resetAllDistance();
                             Toast.makeText(this, "Distance stats reset", Toast.LENGTH_SHORT).show();
                             rebuild();
-                        }).setNegativeButton("Cancel", null).show());
+                        }));
         row("Open at every start", "Launch automatically on head-unit boot",
                 onOff(Prefs.bool(this, Prefs.OPEN_AT_START, false)), v -> {
             boolean on = !Prefs.bool(this, Prefs.OPEN_AT_START, false);
             Prefs.setBool(this, Prefs.OPEN_AT_START, on);
             if (on && !Settings.canDrawOverlays(this)) {
-                new AlertDialog.Builder(this).setTitle("Boot assist (optional)")
-                        .setMessage("Grant \"Display over other apps\" so the launcher can re-appear if the stock home appears a few seconds after boot.")
-                        .setPositiveButton("Open setting", (d, w) -> {
+                iosConfirm("Boot assist (optional)",
+                        "Grant \"Display over other apps\" so the launcher can re-appear if the stock home appears a few seconds after boot.",
+                        "Open setting", () -> {
                             try {
                                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                         Uri.parse("package:" + getPackageName())));
                             } catch (Exception ignored) {}
-                        }).setNegativeButton("Close", null).show();
+                        });
             }
             rebuild();
         });
@@ -316,14 +345,14 @@ public final class SettingsActivity extends Activity {
                 FloatingBackService.sync(this);
                 rebuild();
             } else {
-                new AlertDialog.Builder(this).setTitle("Allow display over other apps")
-                        .setMessage("Grant \"Display over other apps\" so a small < BACK chip appears over external apps.")
-                        .setPositiveButton("Open setting", (d, w) -> {
+                iosConfirm("Allow display over other apps",
+                        "Grant \"Display over other apps\" so a small < BACK chip appears over external apps.",
+                        "Open setting", () -> {
                             try {
                                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                         Uri.parse("package:" + getPackageName())));
                             } catch (Exception ignored) {}
-                        }).setNegativeButton("Close", null).show();
+                        });
             }
         });
         row("Default Home app", "Switch between this launcher and stock", "Choose", v -> {
@@ -331,11 +360,11 @@ public final class SettingsActivity extends Activity {
             catch (Exception e) { showAdbHelp(); }
         });
         row("Reset tile assignments", "Restore automatic app detection", "Reset", v ->
-                new AlertDialog.Builder(this).setMessage("Reset all tile assignments to automatic detection?")
-                        .setPositiveButton("Reset", (d, w) -> {
+                iosConfirm("Reset tile assignments?", "Reset all tile assignments to automatic detection?",
+                        "Reset", () -> {
                             for (int i = 0; i < Apps.SLOT_COUNT; i++) Prefs.tileOverride(this, i, "");
                             Toast.makeText(this, "Tiles reset", Toast.LENGTH_SHORT).show();
-                        }).setNegativeButton("Cancel", null).show());
+                        }));
         row("ADB commands", "Install / undo reference", "Show", v -> showAdbHelp());
 
         // ---- Topway T5 MCU / CAN ----
@@ -355,7 +384,7 @@ public final class SettingsActivity extends Activity {
             none.setTextColor(pal.sub);
             none.setPadding((int) dp(20), (int) dp(18), (int) dp(20), (int) dp(18));
             card.addView(none);
-            root.addView(card);
+            contentRoot.addView(card);
         }
     }
 
@@ -372,7 +401,8 @@ public final class SettingsActivity extends Activity {
     }
 
     private LinearLayout settingsHeader() {
-        String title = searching() ? "Search results" : (openSection == null ? "Settings" : openSection);
+        String title = searchOpen ? "Search settings"
+                : (searching() ? "Search results" : (openSection == null ? "Settings" : openSection));
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setBackgroundColor(pal.bg);
@@ -408,7 +438,7 @@ public final class SettingsActivity extends Activity {
 
         TextView t = new TextView(this);
         t.setText(title);
-        t.setTextSize(openSection == null && !searching() ? 30 : 24);
+        t.setTextSize(openSection == null && !searchOpen && !searching() ? 30 : 24);
         t.setTextColor(pal.fg);
         t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         t.setSingleLine(true);
@@ -419,27 +449,29 @@ public final class SettingsActivity extends Activity {
     }
 
     private void drawSectionMenu() {
-        LinearLayout searchCard = makeCard(2);
-        LinearLayout sRow = new LinearLayout(this);
-        sRow.setOrientation(LinearLayout.HORIZONTAL);
-        sRow.setGravity(Gravity.CENTER_VERTICAL);
-        sRow.setPadding((int) dp(12), (int) dp(10), (int) dp(12), (int) dp(10));
-        sRow.setClickable(true);
-        sRow.setBackground(rowRipple());
-        sRow.setOnClickListener(v -> promptSearch());
-        TextView magn = new TextView(this);
-        magn.setText("\u2315");
-        magn.setTextSize(19);
-        magn.setTextColor(pal.sub);
-        magn.setPadding(0, 0, (int) dp(10), 0);
-        sRow.addView(magn);
-        TextView sLabel = new TextView(this);
-        sLabel.setText("Search");
-        sLabel.setTextSize(16);
-        sLabel.setTextColor(pal.sub);
-        sRow.addView(sLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        searchCard.addView(sRow);
-        root.addView(searchCard);
+        if (!searchOpen) {
+            LinearLayout searchCard = makeCard(2);
+            LinearLayout sRow = new LinearLayout(this);
+            sRow.setOrientation(LinearLayout.HORIZONTAL);
+            sRow.setGravity(Gravity.CENTER_VERTICAL);
+            sRow.setPadding((int) dp(12), (int) dp(10), (int) dp(12), (int) dp(10));
+            sRow.setClickable(true);
+            sRow.setBackground(rowRipple());
+            sRow.setOnClickListener(v -> promptSearch());
+            TextView magn = new TextView(this);
+            magn.setText("\u2315");
+            magn.setTextSize(19);
+            magn.setTextColor(pal.sub);
+            magn.setPadding(0, 0, (int) dp(10), 0);
+            sRow.addView(magn);
+            TextView sLabel = new TextView(this);
+            sLabel.setText("Search");
+            sLabel.setTextSize(16);
+            sLabel.setTextColor(pal.sub);
+            sRow.addView(sLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            searchCard.addView(sRow);
+            contentRoot.addView(searchCard);
+        }
 
         for (String title : SECTIONS) {
             LinearLayout card = makeCard(10);
@@ -478,7 +510,7 @@ public final class SettingsActivity extends Activity {
             chev.setTextColor(pal.sub);
             line.addView(chev);
             card.addView(line);
-            root.addView(card);
+            contentRoot.addView(card);
         }
     }
 
@@ -497,20 +529,76 @@ public final class SettingsActivity extends Activity {
         return "MCU broadcast keys for steering/gear/RPM";
     }
 
+    /** Inline iOS-style search bar: typing filters settings immediately, no extra popup or button. */
+    private View searchBar() {
+        LinearLayout card = makeCard(8);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding((int) dp(12), (int) dp(6), (int) dp(8), (int) dp(6));
+
+        TextView magn = new TextView(this);
+        magn.setText("\u2315");
+        magn.setTextSize(19);
+        magn.setTextColor(pal.sub);
+        magn.setPadding(0, 0, (int) dp(8), 0);
+        bar.addView(magn);
+
+        searchField = new EditText(this);
+        searchField.setHint("Search settings, functions (e.g. region, theme)");
+        searchField.setHintTextColor(pal.sub);
+        searchField.setText(searchQuery);
+        searchField.setTextSize(15);
+        searchField.setTextColor(pal.fg);
+        searchField.setSingleLine(true);
+        searchField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        searchField.setBackgroundColor(0x00000000);
+        searchField.setPadding(0, (int) dp(6), 0, (int) dp(6));
+        searchField.setOnEditorActionListener((v, actionId, event) -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(searchField.getWindowToken(), 0);
+            return true;
+        });
+        searchField.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+            @Override public void onTextChanged(CharSequence s, int st, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                searchQuery = s.toString().trim().toLowerCase(java.util.Locale.US);
+                openSection = null;
+                renderContent();
+            }
+        });
+        bar.addView(searchField, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView clear = new TextView(this);
+        clear.setText("✕");
+        clear.setTextSize(16);
+        clear.setTextColor(pal.sub);
+        clear.setPadding((int) dp(10), (int) dp(6), (int) dp(10), (int) dp(6));
+        clear.setOnClickListener(v -> { searchField.setText(""); searchField.requestFocus(); });
+        bar.addView(clear);
+
+        TextView done = new TextView(this);
+        done.setText("‹  BACK");
+        done.setTextSize(14);
+        done.setTextColor(pal.accent);
+        done.setPadding((int) dp(8), (int) dp(6), (int) dp(4), (int) dp(6));
+        done.setOnClickListener(v -> onBackPressed());
+        bar.addView(done);
+
+        card.addView(bar);
+        return card;
+    }
+
     private void promptSearch() {
-        final EditText et = new EditText(this);
-        et.setHint("Search e.g. region, theme, brightness, speed limit");
-        et.setSingleLine(true);
-        et.setText(searchQuery);
-        new AlertDialog.Builder(this).setTitle("Search settings").setView(et)
-                .setPositiveButton("Search", (d, w) -> {
-                    searchQuery = et.getText().toString().trim().toLowerCase(java.util.Locale.US);
-                    openSection = null;
-                    rebuild();
-                })
-                .setNeutralButton("Clear", (d, w) -> { searchQuery = ""; rebuild(); })
-                .setNegativeButton("<  BACK", null)
-                .show();
+        searchOpen = true;
+        rebuild();
+        if (searchField != null) searchField.post(() -> {
+            searchField.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(searchField, InputMethodManager.SHOW_IMPLICIT);
+        });
     }
 
     private boolean matchesSearch(String label, String subtitle, String value) {
@@ -526,7 +614,7 @@ public final class SettingsActivity extends Activity {
         currentCard = makeCard(searching() ? 8 : 0);
         currentCardRows = 0;
         currentCard.setVisibility(searching() ? View.GONE : (open ? View.VISIBLE : View.GONE));
-        root.addView(currentCard);
+        contentRoot.addView(currentCard);
     }
 
     private void ensureSectionLabel() {
@@ -675,6 +763,7 @@ public final class SettingsActivity extends Activity {
         e.setHint(hint);
         e.setSingleLine(true);
         e.setInputType(InputType.TYPE_CLASS_TEXT);
+        e.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         e.setTextSize(14);
         e.setTextColor(pal.accent);
         e.setHintTextColor(pal.sub);
@@ -735,34 +824,26 @@ public final class SettingsActivity extends Activity {
             labels[i] = p.name + (p.mileageKmpl > 0 ? ("  (" + p.mileageKmpl + " km/l, " + p.maxSpeedKmh + " km/h)") : "");
             if (p.id.equals(curId)) cur = i;
         }
-        new android.app.AlertDialog.Builder(this).setTitle("Select car model").setSingleChoiceItems(labels, cur, (d, w) -> {
-            CarPresets.apply(SettingsActivity.this, list[w]);
-            d.dismiss(); rebuild();
-        }).setNegativeButton("Cancel", null).show();
+        iosChoice("Select car model", labels, cur, which -> {
+            CarPresets.apply(SettingsActivity.this, list[which]);
+            rebuild();
+        });
     }
     private void editMileage() {
-        final EditText et = new EditText(this);
-        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
         CarPresets.Preset p = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
         float v = Prefs.flt(this, Prefs.CAR_MILEAGE, p.mileageKmpl);
-        et.setText(v > 0 ? String.valueOf(v) : "");
-        new android.app.AlertDialog.Builder(this).setTitle("Mileage (km/l)").setView(et)
-            .setPositiveButton("Save", (d, w) -> {
-                try { float nv = Float.parseFloat(et.getText().toString().trim()); if (nv > 0) Prefs.setFlt(SettingsActivity.this, Prefs.CAR_MILEAGE, nv); } catch (Exception ignored) {}
-                rebuild();
-            }).setNegativeButton("Cancel", null).show();
+        iosValue("Mileage (km/l)", "e.g. 24.8", v > 0 ? String.valueOf(v) : "", DECIMAL, s -> {
+            try { float nv = Float.parseFloat(s); if (nv > 0) Prefs.setFlt(this, Prefs.CAR_MILEAGE, nv); } catch (Exception ignored) {}
+            rebuild();
+        });
     }
     private void editMaxSpeed() {
-        final EditText et = new EditText(this);
-        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         CarPresets.Preset p = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift"));
         int v = Prefs.integer(this, Prefs.CAR_MAX_SPEED, p.maxSpeedKmh);
-        et.setText(v > 0 ? String.valueOf(v) : "");
-        new android.app.AlertDialog.Builder(this).setTitle("Max speed (km/h)").setView(et)
-            .setPositiveButton("Save", (d, w) -> {
-                try { int nv = Integer.parseInt(et.getText().toString().trim()); if (nv > 0) Prefs.setInt(SettingsActivity.this, Prefs.CAR_MAX_SPEED, nv); } catch (Exception ignored) {}
-                rebuild();
-            }).setNegativeButton("Cancel", null).show();
+        iosValue("Max speed (km/h)", "e.g. 165", v > 0 ? String.valueOf(v) : "", NUMBER, s -> {
+            try { int nv = Integer.parseInt(s); if (nv > 0) Prefs.setInt(this, Prefs.CAR_MAX_SPEED, nv); } catch (Exception ignored) {}
+            rebuild();
+        });
     }
 
     private String tankLabel() { float v = Prefs.flt(this, Prefs.CAR_TANK_L, 0f); return v > 0 ? String.format(java.util.Locale.US, "%.1f L", v) : "Not set"; }
@@ -778,34 +859,37 @@ public final class SettingsActivity extends Activity {
     private void editAvg() { editFloatPref("Manual avg speed (km/h, 0=auto)", Prefs.CAR_AVG_MANUAL, 0f); }
     private void editNextRefuel() { editFloatPref("Next refuel at ODO (km, 0=unset)", Prefs.CAR_NEXT_REFUEL_KM, 0f); }
     private void editOdo() {
-        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        et.setText(String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).odoKm()));
-        new android.app.AlertDialog.Builder(this).setTitle("Set odometer (km)").setView(et)
-            .setPositiveButton("Save", (d,w)->{ try { TripTracker.shared(this).setOdoKm(Float.parseFloat(et.getText().toString().trim())); } catch(Exception ignored){} rebuild(); })
-            .setNegativeButton("Cancel", null).show();
+        iosValue("Set odometer (km)", "e.g. 12450.0",
+                String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).odoKm()), DECIMAL, s -> {
+            try { TripTracker.shared(this).setOdoKm(Float.parseFloat(s)); } catch (Exception ignored) {}
+            rebuild();
+        });
     }
     private void editTripA() {
-        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        et.setText(String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).tripAKm()));
-        new android.app.AlertDialog.Builder(this).setTitle("Set Trip A (km)").setView(et)
-            .setPositiveButton("Save", (d,w)->{ try { TripTracker.shared(this).setTripAKm(Float.parseFloat(et.getText().toString().trim())); } catch(Exception ignored){} rebuild(); })
-            .setNeutralButton("Reset", (d,w)->{ TripTracker.shared(this).resetTripA(); rebuild(); })
-            .setNegativeButton("Cancel", null).show();
+        iosTrip("Set Trip A (km)", String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).tripAKm()), true);
     }
     private void editTripB() {
-        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        et.setText(String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).tripBKm()));
-        new android.app.AlertDialog.Builder(this).setTitle("Set Trip B (km)").setView(et)
-            .setPositiveButton("Save", (d,w)->{ try { TripTracker.shared(this).setTripBKm(Float.parseFloat(et.getText().toString().trim())); } catch(Exception ignored){} rebuild(); })
-            .setNeutralButton("Reset", (d,w)->{ TripTracker.shared(this).resetTripB(); rebuild(); })
-            .setNegativeButton("Cancel", null).show();
+        iosTrip("Set Trip B (km)", String.format(java.util.Locale.US, "%.1f", TripTracker.shared(this).tripBKm()), false);
+    }
+    private void iosTrip(String title, String current, boolean isA) {
+        final EditText et = iosInput("e.g. 0.0", current, DECIMAL);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.addView(et);
+        iosDialog(title, body, new String[]{"‹  BACK", "Reset", "Save"}, new Runnable[]{
+                () -> {},
+                () -> { if (isA) TripTracker.shared(this).resetTripA(); else TripTracker.shared(this).resetTripB(); rebuild(); },
+                () -> { try { float v = Float.parseFloat(et.getText().toString().trim());
+                    if (isA) TripTracker.shared(this).setTripAKm(v); else TripTracker.shared(this).setTripBKm(v);
+                } catch (Exception ignored) {} rebuild(); }
+        }, true);
     }
     private void editFloatPref(String title, String key, float def) {
-        final EditText et = new EditText(this); et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        float v = Prefs.flt(this, key, def); et.setText(v > 0 ? String.valueOf(v) : "");
-        new android.app.AlertDialog.Builder(this).setTitle(title).setView(et)
-            .setPositiveButton("Save", (d,w)->{ try { float nv = Float.parseFloat(et.getText().toString().trim()); Prefs.setFlt(SettingsActivity.this, key, Math.max(0f, nv)); } catch(Exception ignored){} rebuild(); })
-            .setNegativeButton("Cancel", null).show();
+        float v = Prefs.flt(this, key, def);
+        iosValue(title, "Enter value", v > 0 ? String.valueOf(v) : "", DECIMAL, s -> {
+            try { Prefs.setFlt(this, key, Math.max(0f, Float.parseFloat(s))); } catch (Exception ignored) {}
+            rebuild();
+        });
     }
 
     private void chooseMapsApp() {
@@ -813,42 +897,40 @@ public final class SettingsActivity extends Activity {
         final String[] names = new String[apps.size() + 1];
         names[0] = "Auto (geo: intent)";
         for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).label;
-        new AlertDialog.Builder(this).setTitle("Choose Maps app")
-                .setItems(names, (d, which) -> {
-                    Prefs.setStr(this, Prefs.MAPS_APP, which == 0 ? "" : apps.get(which - 1).id());
-                    rebuild();
-                }).setNegativeButton("Close", null).show();
+        iosChoice("Choose Maps app", names, 0, which -> {
+            Prefs.setStr(this, Prefs.MAPS_APP, which == 0 ? "" : apps.get(which - 1).id());
+            rebuild();
+        });
     }
 
     private void chooseShape() {
-        new AlertDialog.Builder(this).setTitle("Car shape")
-                .setItems(CarArt.SHAPES, (d, which) -> {
-                    Prefs.setStr(this, Prefs.CAR_SHAPE, SetupActivity.shapeKey(CarArt.SHAPES[which]));
-                    rebuild();
-                }).setNegativeButton("Close", null).show();
+        iosChoice("Car shape", CarArt.SHAPES, -1, which -> {
+            Prefs.setStr(this, Prefs.CAR_SHAPE, SetupActivity.shapeKey(CarArt.SHAPES[which]));
+            rebuild();
+        });
     }
 
     private void chooseColour() {
-        new AlertDialog.Builder(this).setTitle("Car colour")
-                .setItems(COLOR_NAMES, (d, which) -> {
-                    Prefs.setInt(this, Prefs.CAR_COLOR, CarArt.COLORS[which]);
-                    rebuild();
-                }).setNegativeButton("Close", null).show();
+        iosChoice("Car colour", COLOR_NAMES, -1, which -> {
+            Prefs.setInt(this, Prefs.CAR_COLOR, CarArt.COLORS[which]);
+            rebuild();
+        });
     }
 
     private void pickCarPhoto() {
-        new AlertDialog.Builder(this).setTitle("Custom car photo")
-                .setMessage("Choose a photo with a plain background; the background is removed automatically.")
-                .setPositiveButton("Choose photo", (d, w) -> {
-                    try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQ_CAR_PHOTO); }
-                    catch (Exception ignored) { Toast.makeText(this, "No photo picker", Toast.LENGTH_SHORT).show(); }
-                })
-                .setNeutralButton("Clear photo", (d, w) -> {
-                    new File(getFilesDir(), "car.png").delete();
-                    Prefs.setStr(this, Prefs.CAR_SHAPE, "hatch");
-                    rebuild();
-                })
-                .setNegativeButton("Close", null).show();
+        iosDialog("Custom car photo", "Choose a photo with a plain background; the background is removed automatically.",
+                null, new String[]{"‹  BACK", "Clear photo", "Choose photo"}, new Runnable[]{
+                        () -> {},
+                        () -> {
+                            new File(getFilesDir(), "car.png").delete();
+                            Prefs.setStr(this, Prefs.CAR_SHAPE, "hatch");
+                            rebuild();
+                        },
+                        () -> {
+                            try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQ_CAR_PHOTO); }
+                            catch (Exception ignored) { Toast.makeText(this, "No photo picker", Toast.LENGTH_SHORT).show(); }
+                        }
+                }, false);
     }
 
     private void copyCarPhoto(Uri uri) {
@@ -871,15 +953,14 @@ public final class SettingsActivity extends Activity {
     private void chooseVoice() {
         final String[] items = {Welcome.OFF_TEXT, Welcome.CHIME_TEXT, Welcome.TTS_TEXT, Welcome.CUSTOM_TEXT};
         final int[] modes = {Welcome.OFF, Welcome.CHIME, Welcome.TTS, Welcome.CUSTOM};
-        new AlertDialog.Builder(this).setTitle("Welcome sound")
-                .setItems(items, (d, which) -> {
-                    int m = modes[which];
-                    if (m == Welcome.CUSTOM && !Welcome.file(this).exists()) {
-                        Toast.makeText(this, "Pick or record a sound file below", Toast.LENGTH_LONG).show();
-                    }
-                    Prefs.setInt(this, Prefs.VOICE, m);
-                    rebuild();
-                }).setNegativeButton("Close", null).show();
+        iosChoice("Welcome sound", items, -1, which -> {
+            int m = modes[which];
+            if (m == Welcome.CUSTOM && !Welcome.file(this).exists()) {
+                Toast.makeText(this, "Pick or record a sound file below", Toast.LENGTH_LONG).show();
+            }
+            Prefs.setInt(this, Prefs.VOICE, m);
+            rebuild();
+        });
     }
 
     private void pickVoiceFile() {
@@ -891,14 +972,10 @@ public final class SettingsActivity extends Activity {
     }
 
     private void promptVoiceMessage() {
-        final EditText et = new EditText(this);
-        et.setHint(Welcome.DEFAULT_MSG);
-        et.setText(Welcome.message(this));
-        new AlertDialog.Builder(this).setTitle("Welcome greeting text").setView(et)
-                .setPositiveButton("Save", (d, w) -> {
-                    Prefs.setStr(this, Prefs.VOICE_MSG, et.getText().toString().trim());
-                    rebuild();
-                }).setNegativeButton("Cancel", null).show();
+        iosValue("Welcome greeting text", Welcome.DEFAULT_MSG, Welcome.message(this), TEXT, s -> {
+            Prefs.setStr(this, Prefs.VOICE_MSG, s);
+            rebuild();
+        });
     }
 
     private void manageHiddenApps() {
@@ -908,23 +985,17 @@ public final class SettingsActivity extends Activity {
             return;
         }
         final String[] ids = h.toArray(new String[0]);
-        new AlertDialog.Builder(this).setTitle("Tap an app to unhide")
-                .setItems(ids, (d, which) -> {
-                    Shortcuts.toggleHidden(this, ids[which]);
-                    Toast.makeText(this, "Unhidden", Toast.LENGTH_SHORT).show();
-                    rebuild();
-                })
-                .setNeutralButton("Unhide all", (d, w) -> {
-                    Prefs.setStr(this, Prefs.HIDDEN, "");
-                    rebuild();
-                })
-                .setNegativeButton("Close", null).show();
+        iosChoice("Tap an app to unhide", ids, -1, which -> {
+            Shortcuts.toggleHidden(this, ids[which]);
+            Toast.makeText(this, "Unhidden", Toast.LENGTH_SHORT).show();
+            rebuild();
+        });
     }
 
     private void recordVoice() {
-        new AlertDialog.Builder(this).setTitle("Record welcome greeting")
-                .setMessage("Record a short message. It plays locally on your head unit and is never uploaded.")
-                .setPositiveButton("Record", (d, w) -> {
+        iosConfirm("Record welcome greeting",
+                "Record a short message. It plays locally on your head unit and is never uploaded.",
+                "Record", () -> {
                     try {
                         Uri out = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
                         startActivityForResult(new Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION)
@@ -932,7 +1003,7 @@ public final class SettingsActivity extends Activity {
                     } catch (Exception ignored) {
                         Toast.makeText(this, "No voice recorder found", Toast.LENGTH_SHORT).show();
                     }
-                }).setNegativeButton("Close", null).show();
+                });
     }
 
     private void copyWelcome(Uri uri) {
@@ -954,26 +1025,21 @@ public final class SettingsActivity extends Activity {
 
     private void chooseAuto() {
         final String[] items = {"Auto-detect (Open Headunit / ZLink / AutoKit)", "Open Headunit (Android Auto)", "Off", "Choose installed app..."};
-        new AlertDialog.Builder(this).setTitle("Android Auto / projection app")
-                .setItems(items, (d, which) -> {
-                    if (which == 0) Prefs.setStr(this, Prefs.AUTO_APP, "");
-                    else if (which == 1) Prefs.setStr(this, Prefs.AUTO_APP, "openheadunit");
-                    else if (which == 2) Prefs.setStr(this, Prefs.AUTO_APP, "off");
-                    else startActivityForResult(new Intent(this, AppPickerActivity.class)
-                            .putExtra("slot", 0).putExtra("button", true), REQ_AUTO_PICK);
-                    rebuild();
-                }).setNegativeButton("Close", null).show();
+        iosChoice("Android Auto / projection app", items, -1, which -> {
+            if (which == 0) Prefs.setStr(this, Prefs.AUTO_APP, "");
+            else if (which == 1) Prefs.setStr(this, Prefs.AUTO_APP, "openheadunit");
+            else if (which == 2) Prefs.setStr(this, Prefs.AUTO_APP, "off");
+            else startActivityForResult(new Intent(this, AppPickerActivity.class)
+                    .putExtra("slot", 0).putExtra("button", true), REQ_AUTO_PICK);
+            rebuild();
+        });
     }
 
     private void promptGeo(String key, String title) {
-        final EditText et = new EditText(this);
-        et.setHint("Address, or geo:lat,lon?q=...");
-        et.setText(Prefs.str(this, key, ""));
-        new AlertDialog.Builder(this).setTitle(title).setView(et)
-                .setPositiveButton("Save", (d, w) -> {
-                    Prefs.setStr(this, key, et.getText().toString().trim());
-                    rebuild();
-                }).setNegativeButton("Cancel", null).show();
+        iosValue(title, "Address, or geo:lat,lon?q=...", Prefs.str(this, key, ""), TEXT, s -> {
+            Prefs.setStr(this, key, s);
+            rebuild();
+        });
     }
 
     private void showAdbHelp() {
@@ -985,8 +1051,178 @@ public final class SettingsActivity extends Activity {
                 + "Undo:\n"
                 + "adb shell cmd package set-home-activity -\n"
                 + "adb uninstall com.carlauncher";
-        new AlertDialog.Builder(this).setTitle("ADB commands").setMessage(txt)
-                .setPositiveButton("Close", null).show();
+        iosDialog("ADB commands", txt, null, new String[]{"‹  BACK"}, new Runnable[]{() -> {}}, false);
+    }
+
+    // ---- iOS-style in-app popups: appear on the first tap, no gray system scrim or second dialog ----
+    private interface SaveAction { void save(String value); }
+    private interface ChoiceAction { void pick(int which); }
+
+    private void dismissSheet() {
+        if (sheet != null) {
+            try { sheet.dismiss(); } catch (Exception ignored) {}
+            sheet = null;
+        }
+    }
+
+    private EditText iosInput(String hint, String initial, int inputType) {
+        final EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setHintTextColor(pal.sub);
+        et.setText(initial == null ? "" : initial);
+        et.setInputType(inputType);
+        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        et.setSingleLine(true);
+        et.setTextSize(16);
+        et.setTextColor(pal.fg);
+        et.setBackgroundColor(0x00000000);
+        et.setPadding((int) dp(12), (int) dp(10), (int) dp(12), (int) dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(10));
+        bg.setColor(pal.night ? 0xFF2C2C2E : 0xFFF2F2F7);
+        et.setBackground(bg);
+        return et;
+    }
+
+    private void iosValue(String title, String hint, String initial, int inputType, SaveAction onSave) {
+        final EditText et = iosInput(hint, initial, inputType);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.addView(et);
+        iosDialog(title, body, new String[]{"‹  BACK", "Save"}, new Runnable[]{
+                () -> {},
+                () -> onSave.save(et.getText().toString().trim())
+        }, true);
+    }
+
+    private void iosChoice(String title, String[] items, int selected, ChoiceAction onPick) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < items.length; i++) {
+            final int which = i;
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding((int) dp(14), (int) dp(11), (int) dp(14), (int) dp(11));
+            line.setClickable(true);
+            line.setBackground(rowRipple());
+            TextView t = new TextView(this);
+            t.setText(items[i]);
+            t.setTextSize(15.5f);
+            t.setTextColor(selected == i ? pal.accent : pal.fg);
+            t.setTypeface(Typeface.create(Typeface.SANS_SERIF, selected == i ? Typeface.BOLD : Typeface.NORMAL));
+            line.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (selected == i) {
+                TextView chk = new TextView(this);
+                chk.setText("✓");
+                chk.setTextSize(17);
+                chk.setTextColor(pal.accent);
+                line.addView(chk);
+            }
+            line.setOnClickListener(v -> {
+                dismissSheet();
+                onPick.pick(which);
+            });
+            if (i > 0) body.addView(pal.dividerLine(this));
+            body.addView(line);
+        }
+        ScrollView sc = new ScrollView(this);
+        sc.addView(body);
+        iosDialog(title, sc, new String[]{"‹  BACK"}, new Runnable[]{() -> {}}, false);
+    }
+
+    private void iosConfirm(String title, String message, String ok, Runnable action) {
+        iosDialog(title, message, null, new String[]{"‹  BACK", ok},
+                new Runnable[]{() -> {}, action}, false);
+    }
+
+    private void iosDialog(String title, View body, String[] labels, Runnable[] actions, boolean focusInput) {
+        iosDialog(title, null, body, labels, actions, focusInput);
+    }
+
+    private void iosDialog(String title, String message, View body, String[] labels, Runnable[] actions, boolean focusInput) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(pal.cardBg(this, 22));
+        card.setPadding((int) dp(20), (int) dp(16), (int) dp(20), (int) dp(12));
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(19);
+        t.setTextColor(pal.fg);
+        t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        t.setPadding(0, 0, 0, (int) dp(10));
+        card.addView(t);
+
+        if (message != null && !message.isEmpty()) {
+            card.addView(pal.dividerLine(this));
+            TextView m = new TextView(this);
+            m.setText(message);
+            m.setTextSize(14);
+            m.setTextColor(pal.sub);
+            m.setPadding(0, (int) dp(12), 0, (int) dp(14));
+            card.addView(m);
+        }
+        if (body != null) card.addView(body);
+        card.addView(pal.dividerLine(this));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < labels.length; i++) {
+            final Runnable act = actions[i];
+            TextView b = new TextView(this);
+            b.setText(labels[i]);
+            b.setTextSize(15.5f);
+            b.setTextColor(i == 0 ? pal.sub : pal.accent);
+            b.setTypeface(Typeface.create(Typeface.SANS_SERIF, i == labels.length - 1 ? Typeface.BOLD : Typeface.NORMAL));
+            b.setGravity(Gravity.CENTER);
+            b.setPadding((int) dp(12), (int) dp(10), (int) dp(4), (int) dp(6));
+            b.setOnClickListener(v -> {
+                dismissSheet();
+                act.run();
+            });
+            btns.addView(b);
+        }
+        card.addView(btns);
+
+        dismissSheet();
+        final Dialog d = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+        d.setContentView(card);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setDimAmount(0f);
+            w.setBackgroundDrawable(new ColorDrawable(0));
+            w.setLayout(Math.min((int) dp(520), getResources().getDisplayMetrics().widthPixels - (int) dp(32)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            w.setGravity(Gravity.CENTER);
+        }
+        d.setOnCancelListener(x -> { if (sheet == d) sheet = null; });
+        sheet = d;
+        d.show();
+
+        if (focusInput) {
+            final EditText et = findEditText(card);
+            if (et != null) et.post(() -> {
+                et.requestFocus();
+                try {
+                    InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
+                } catch (Exception ignored) {}
+            });
+        }
+    }
+
+    private EditText findEditText(View v) {
+        if (v instanceof EditText) return (EditText) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                EditText r = findEditText(g.getChildAt(i));
+                if (r != null) return r;
+            }
+        }
+        return null;
     }
 
     private String niceShape() {

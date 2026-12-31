@@ -45,6 +45,7 @@ final class CarGauge {
     private float shownSpeedKmh;
     private long lastDrawMs;
     private float wheelPhase, roadPhase, bouncePhase, steerTilt, prevBearing = -1f;
+    private float lastTrendSpeed = -1f, speedTrend, lastTrendMs;
 
     CarGauge(Context c) {
         this.c = c.getApplicationContext();
@@ -68,7 +69,7 @@ final class CarGauge {
     boolean draw(Canvas cv, RectF r, float speedKmh, int limit, boolean mph,
                  boolean night, TripTracker trip, String shape, int carColor,
                  int card, int divider, int fg, int sub, int accent, int litDot, int unlitDot, int warn,
-                 boolean routeActive, float bearingDeg) {
+                 boolean routeActive, float bearingDeg, String mcuGear) {
 
         String model = Prefs.str(c, Prefs.CAR_MODEL, "swift");
         float mileage = Prefs.flt(c, Prefs.CAR_MILEAGE, 0f);
@@ -116,6 +117,21 @@ final class CarGauge {
 
         boolean driving = speedKmh > 1.5f || shownSpeedKmh > 2f;
 
+        // Track whether speed is rising (upshift cue) or falling (downshift cue)
+        if (Math.abs(speedKmh - lastTrendSpeed) > 0.05f && lastTrendMs > 0) {
+            float dtS = Math.max(0.08f, (nowMs - lastTrendMs) / 1000f);
+            speedTrend = Math.max(-45f, Math.min(45f, (speedKmh - lastTrendSpeed) / dtS));
+            lastTrendMs = nowMs;
+            lastTrendSpeed = speedKmh;
+        } else if (nowMs - lastTrendMs > 1500) {
+            speedTrend *= Math.max(0f, 1f - frameDt * 2f);
+            lastTrendMs = nowMs;
+            lastTrendSpeed = speedKmh;
+        } else if (lastTrendMs == 0) {
+            lastTrendMs = nowMs;
+            lastTrendSpeed = speedKmh;
+        }
+
         // Road/wheel motion driven by the same GPS speed and bearing as the map card
         if (driving) {
             wheelPhase = (wheelPhase + Math.min(28f, speedKmh * 0.45f) * frameDt) % (2f * (float) Math.PI);
@@ -124,8 +140,8 @@ final class CarGauge {
             if (bearingDeg >= 0f) {
                 float diff = prevBearing < 0f ? 0f : (((bearingDeg - prevBearing + 540f) % 360f) - 180f);
                 if (Math.abs(diff) < 60f) {
-                    float target = Math.max(-3f, Math.min(3f, diff * 0.12f));
-                    steerTilt += (target - steerTilt) * Math.min(1f, frameDt * 3f);
+                    float steerTarget = Math.max(-3f, Math.min(3f, diff * 0.12f));
+                    steerTilt += (steerTarget - steerTilt) * Math.min(1f, frameDt * 3f);
                 }
                 prevBearing = bearingDeg;
             }
@@ -136,7 +152,7 @@ final class CarGauge {
         }
 
         // Layout: leave a dedicated band between the speedometer and the gear indicator
-        // for the car silhouette/photo and its visible name.
+        // for the car silhouette/photo.
         float pad = dp(10);
         float topH = dp(58);
         float statsH = Math.max(dp(112), r.height() * 0.28f);
@@ -285,15 +301,63 @@ final class CarGauge {
                     ? new android.graphics.Rect(0, 0, b.getWidth(), b.getHeight())
                     : new android.graphics.Rect(24, 32, Math.min(336, b.getWidth()), Math.min(162, b.getHeight()));
             float maxW = r.width() - pad * 3;
-            float maxH = carBandH - dp(4);
+            float maxH = carBandH - dp(10);
             float scale = Math.min(maxW / src.width(), maxH / src.height());
             float dw = src.width() * scale;
             float dh = src.height() * scale;
-            float carY = carBandTop + (carBandH - dh) / 2f;
+            float bounce = driving ? (float) Math.sin(bouncePhase) * dp(1.2f) : 0f;
+            float carY = carBandTop + (carBandH - dh) / 2f + bounce;
             carDst.set(cx - dw / 2f, carY, cx + dw / 2f, carY + dh);
+
+            // Scrolling road under the car while driving (blue route line when map/nav is active)
+            if (driving && !"custom".equals(shape)) {
+                float roadY = carBandTop + carBandH - dp(9);
+                float roadL = carDst.left - dp(10), roadR = carDst.right + dp(10);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(night ? 0xFF2C2C2E : 0xFFD1D1D6);
+                cv.drawRoundRect(roadL, roadY, roadR, roadY + dp(6), dp(3), dp(3), paint);
+                float dash = dp(14), period = dp(28);
+                float off = roadPhase % period;
+                paint.setColor(routeActive ? 0xFF0A84FF : (night ? 0xFF8E8E93 : 0xFFFFFFFF));
+                for (float dx = roadL - period + off; dx < roadR; dx += period) {
+                    float a = Math.max(roadL, dx), z = Math.min(roadR, dx + dash);
+                    if (z > a) cv.drawRoundRect(a, roadY + dp(2), z, roadY + dp(4), dp(1), dp(1), paint);
+                }
+            }
+
+            cv.save();
+            if (Math.abs(steerTilt) > 0.05f) cv.rotate(steerTilt, cx, carY + dh * 0.7f);
             paint.setStyle(Paint.Style.FILL);
             paint.setAlpha(255);
             cv.drawBitmap(b, src, carDst, paint);
+            if (driving && !"custom".equals(shape)) {
+                // Spin the alloy wheels in step with real GPS speed
+                float wheelScale = scale;
+                float[] wx = {92f, 268f};
+                float wy = 132f;
+                for (float x0 : wx) {
+                    float x = carDst.left + (x0 - src.left) * wheelScale;
+                    float y = carDst.top + (wy - src.top) * wheelScale;
+                    paint.setColor(0xFF232629);
+                    cv.drawCircle(x, y, 26f * wheelScale, paint);
+                    paint.setColor(0xFF8C9298);
+                    cv.drawCircle(x, y, 17f * wheelScale, paint);
+                    paint.setColor(0xFF3E4348);
+                    cv.drawCircle(x, y, 14f * wheelScale, paint);
+                    paint.setColor(0xFFC5C9CC);
+                    for (int k = 0; k < 5; k++) {
+                        cv.save();
+                        cv.rotate((float) Math.toDegrees(wheelPhase + k * Math.PI * 2.0 / 5.0), x, y);
+                        cv.drawRoundRect(new RectF(x - 2.6f * wheelScale, y - 15.5f * wheelScale,
+                                x + 2.6f * wheelScale, y - 2f * wheelScale),
+                                1.5f * wheelScale, 1.5f * wheelScale, paint);
+                        cv.restore();
+                    }
+                    paint.setColor(0xFF7B8187);
+                    cv.drawCircle(x, y, 4.5f * wheelScale, paint);
+                }
+            }
+            cv.restore();
         }
 
         if (inWarning()) {
@@ -301,8 +365,8 @@ final class CarGauge {
             drawWarnings(cv, cx, cy, radius, fg, warn, introT);
         }
 
-        // Gear indicator right above the odo/stats rows
-        drawGearIndicator(cv, cx, midBottom, statsTop, shownSpeedKmh, driving, fg, sub, accent, warn, limit, overspeed);
+        // Gear indicator right above the odo/stats rows (Swift: R, N, 1-5)
+        drawGearIndicator(cv, cx, midBottom, statsTop, shownSpeedKmh, driving, fg, sub, accent, warn, limit, overspeed, divider, mcuGear);
 
         if (overspeed) {
             // red ring pulse on whole gauge card
@@ -397,7 +461,8 @@ final class CarGauge {
     }
 
     private void drawGearIndicator(Canvas cv, float cx, float speedoBottom, float statsTop, float speedKmh, boolean driving,
-                                   int fg, int sub, int accent, int warn, int speedLimit, boolean overspeed) {
+                                   int fg, int sub, int accent, int warn, int speedLimit, boolean overspeed,
+                                   int divider, String mcuGear) {
         float areaBottom = statsTop - dp(4);
         float areaTop = statsTop - dp(42);
         float boxH = Math.min(dp(36), Math.max(dp(30), areaBottom - areaTop));
@@ -405,18 +470,32 @@ final class CarGauge {
         float by = areaBottom - boxH;
         gearBox.set(cx - boxW / 2f, by, cx + boxW / 2f, by + boxH);
 
+        // Swift 5-speed manual: R, N, 1..5 (no 6th gear)
         String gear;
-        boolean up = false;
-        boolean down = false;
+        int g = 0;
         float s = Math.max(0f, speedKmh);
-        if (!driving || s < 1f) {
+        String mg = mcuGear == null ? "" : mcuGear.trim().toUpperCase(Locale.US);
+        if ("R".equals(mg)) {
+            gear = "R";
+        } else if ("N".equals(mg) || "P".equals(mg)) {
             gear = "N";
-        } else if (s < 10f) { gear = "1"; up = s > 8f; }
-        else if (s < 20f) { gear = "2"; up = s > 17f; down = s < 11f; }
-        else if (s < 35f) { gear = "3"; up = s > 30f; down = s < 21f; }
-        else if (s < 55f) { gear = "4"; up = s > 48f; down = s < 36f; }
-        else if (s < 80f) { gear = "5"; up = s > 72f; down = s < 56f; }
-        else { gear = "6"; down = s < 82f; }
+        } else if (mg.length() == 1 && mg.charAt(0) >= '1' && mg.charAt(0) <= '5') {
+            gear = mg;
+            g = mg.charAt(0) - '0';
+        } else if (!driving || s < 1f) {
+            gear = "N";
+        } else if (s < 12f) { gear = "1"; g = 1; }
+        else if (s < 25f) { gear = "2"; g = 2; }
+        else if (s < 42f) { gear = "3"; g = 3; }
+        else if (s < 65f) { gear = "4"; g = 4; }
+        else { gear = "5"; g = 5; }
+
+        // Shift cues follow the direction of speed change (not absolute speed alone):
+        // upshift arrow only while accelerating near the shift point, downshift only while braking.
+        boolean up = g > 0 && g < 5 && speedTrend > 1.5f
+                && s >= (g == 1 ? 10f : g == 2 ? 22f : g == 3 ? 38f : 60f);
+        boolean down = g > 1 && speedTrend < -1.5f
+                && s <= (g == 2 ? 13f : g == 3 ? 26f : g == 4 ? 43f : 66f);
 
         // background box
         paint.setStyle(Paint.Style.FILL);
@@ -442,29 +521,34 @@ final class CarGauge {
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(boldFace);
         text.setTextSize(dp(30));
-        text.setColor(overspeed ? warn : ("N".equals(gear) ? fg : accent));
+        text.setColor(overspeed ? warn : ("R".equals(gear) ? warn : ("N".equals(gear) ? fg : accent)));
         cv.drawText(gear, cx, by + boxH * 0.72f, text);
 
-        // shift arrows (up / down)
-        stroke.setStrokeWidth(dp(2.6f));
-        stroke.setStrokeCap(Paint.Cap.ROUND);
+        // Correct shift icons: green UP arrow on the right, red DOWN arrow on the left
+        paint.setStyle(Paint.Style.FILL);
+        float ay = gearBox.centerY();
         if (up) {
-            stroke.setColor(0xFF55C86A);
             float ax = gearBox.right + dp(16);
-            float ay = gearBox.centerY();
-            cv.drawLine(ax, ay + dp(9), ax, ay - dp(9), stroke);
-            cv.drawLine(ax - dp(5), ay - dp(3), ax, ay - dp(10), stroke);
-            cv.drawLine(ax + dp(5), ay - dp(3), ax, ay - dp(10), stroke);
+            paint.setColor(0xFF34C759);
+            cv.drawRect(ax - dp(2.5f), ay + dp(1), ax + dp(2.5f), ay + dp(10), paint);
+            android.graphics.Path tri = new android.graphics.Path();
+            tri.moveTo(ax, ay - dp(11));
+            tri.lineTo(ax - dp(8), ay + dp(1));
+            tri.lineTo(ax + dp(8), ay + dp(1));
+            tri.close();
+            cv.drawPath(tri, paint);
         }
         if (down) {
-            stroke.setColor(warn);
             float ax = gearBox.left - dp(16);
-            float ay = gearBox.centerY();
-            cv.drawLine(ax, ay - dp(9), ax, ay + dp(9), stroke);
-            cv.drawLine(ax - dp(5), ay + dp(3), ax, ay + dp(10), stroke);
-            cv.drawLine(ax + dp(5), ay + dp(3), ax, ay + dp(10), stroke);
+            paint.setColor(warn);
+            cv.drawRect(ax - dp(2.5f), ay - dp(10), ax + dp(2.5f), ay - dp(1), paint);
+            android.graphics.Path tri = new android.graphics.Path();
+            tri.moveTo(ax, ay + dp(11));
+            tri.lineTo(ax - dp(8), ay - dp(1));
+            tri.lineTo(ax + dp(8), ay - dp(1));
+            tri.close();
+            cv.drawPath(tri, paint);
         }
-        stroke.setStrokeCap(Paint.Cap.BUTT);
     }
 
     private void drawStat(Canvas cv, float cx, float top, float colW, float h, String label, String value, int fg, int sub) {

@@ -22,7 +22,9 @@ import android.widget.EditText;
 import android.widget.PopupMenu;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -52,6 +54,8 @@ final class HomeView extends View {
         boolean isInCardVideoOpen();
         void openInCardMap(String destOrQuery);
         boolean isInCardMapOpen();
+        boolean isRouteActive();
+        float bearingDeg();
         void onOverlayVisibilityChanged();
         void openOdoEditor();
         void openAqiPage();
@@ -96,6 +100,11 @@ final class HomeView extends View {
     private final Typeface medFace = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
     private final Path path = new Path();
     private final RectF tmp = new RectF();
+    private final SimpleDateFormat midTime24 = new SimpleDateFormat("HH:mm", Locale.getDefault());
+    private final SimpleDateFormat midTime12 = new SimpleDateFormat("h:mm a", Locale.getDefault());
+    private final SimpleDateFormat midDayFmt = new SimpleDateFormat("EEEE", Locale.getDefault());
+    private final SimpleDateFormat midDateFmt = new SimpleDateFormat("d MMMM", Locale.getDefault());
+    private final Date midNow = new Date();
 
     // Layout rects
     private final RectF gaugeRect = new RectF();
@@ -103,6 +112,7 @@ final class HomeView extends View {
     private final RectF mapTopRect = new RectF();
     private final RectF workRect = new RectF();
     private final RectF homeRect = new RectF();
+    private final RectF dateTimeCardRect = new RectF();
     private final RectF wxCardRect = new RectF();
     private final RectF utilCardRect = new RectF();
     private final RectF utilTopRect = new RectF();
@@ -436,14 +446,17 @@ final class HomeView extends View {
         int carColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFFF3B30);
         boolean mph = "mph".equals(Prefs.str(c, Prefs.UNITS, "kmh"));
         gauge.draw(cv, gaugeRect, trip.displaySpeedKmh(), Prefs.integer(c, Prefs.SPEED_LIMIT, 0),
-                mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn);
+                mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn,
+                actions.isRouteActive(), actions.bearingDeg(), vehicle.state().gear);
     }
 
     private void drawMiddleColumn(Canvas cv, float x, float y, float w, float h, float gap,
                                   int card, int pressBg, int divider, int fg, int sub, int accent, int warn) {
-        float mapH = (h - gap * 2) * 0.37f;
-        float wxH  = (h - gap * 2) * 0.21f;
-        float utilH = h - gap * 2 - mapH - wxH;
+        float availH = h - gap * 3;
+        float mapH = availH * 0.36f;
+        float dtH  = availH * 0.17f;
+        float wxH  = availH * 0.17f;
+        float utilH = availH - mapH - dtH - wxH;
 
         // 1. Map / Work / Home
         mapCardRect.set(x, y, x + w, y + mapH);
@@ -489,8 +502,45 @@ final class HomeView extends View {
         cv.drawText("Work", workRect.centerX(), workRect.centerY() + text.getTextSize() * 0.34f, text);
         cv.drawText("Home", homeRect.centerX(), homeRect.centerY() + text.getTextSize() * 0.34f, text);
 
-        // 2. AQI & Weather card
-        float wy = mapCardRect.bottom + gap;
+        // 2. Date & Time card (same height as AQI & Weather card)
+        float dty = mapCardRect.bottom + gap;
+        dateTimeCardRect.set(x, dty, x + w, dty + dtH);
+        drawRound(cv, dateTimeCardRect, dp(22), card);
+
+        long clockMs = System.currentTimeMillis();
+        if (Prefs.bool(c, Prefs.GPS_CLOCK, false) && trip.hasFix() && trip.locationTime() > 0) {
+            clockMs = trip.locationTime();
+        }
+        midNow.setTime(clockMs);
+        String timeStr = (Prefs.bool(c, Prefs.CLOCK_24, true) ? midTime24 : midTime12).format(midNow);
+        String dayStr = midDayFmt.format(midNow);
+        String dateStr = midDateFmt.format(midNow);
+
+        float dtMidX = dateTimeCardRect.left + dateTimeCardRect.width() * 0.48f;
+        paint.setColor(divider);
+        paint.setStrokeWidth(dp(1));
+        cv.drawLine(dtMidX, dateTimeCardRect.top + dp(12), dtMidX, dateTimeCardRect.bottom - dp(12), paint);
+
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(20), Math.min(dp(34), dtH * 0.42f)));
+        text.setColor(fg);
+        drawEllipsis(cv, timeStr, dateTimeCardRect.left + dp(18),
+                dateTimeCardRect.centerY() + text.getTextSize() * 0.35f, dtMidX - dateTimeCardRect.left - dp(24));
+
+        float dtRightX = dtMidX + dp(16);
+        float dtRightMax = dateTimeCardRect.right - dp(14) - dtRightX;
+        text.setTypeface(boldFace);
+        text.setTextSize(Math.max(dp(13), Math.min(dp(18), dtH * 0.22f)));
+        text.setColor(fg);
+        drawEllipsis(cv, dayStr, dtRightX, dateTimeCardRect.top + dtH * 0.46f, dtRightMax);
+        text.setTypeface(medFace);
+        text.setTextSize(Math.max(dp(11), Math.min(dp(15), dtH * 0.17f)));
+        text.setColor(sub);
+        drawEllipsis(cv, dateStr, dtRightX, dateTimeCardRect.top + dtH * 0.74f, dtRightMax);
+
+        // 3. AQI & Weather card (compact)
+        float wy = dateTimeCardRect.bottom + gap;
         wxCardRect.set(x, wy, x + w, wy + wxH);
         drawRound(cv, wxCardRect, dp(22), pressed == HIT_AQI_WX ? pressBg : card);
 
@@ -514,33 +564,33 @@ final class HomeView extends View {
         // Left: AQI
         text.setTextAlign(Paint.Align.LEFT);
         text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(26), Math.min(dp(40), wxH * 0.42f)));
+        text.setTextSize(Math.max(dp(22), Math.min(dp(34), wxH * 0.42f)));
         text.setColor(fg);
         String aqiStr = aqiVal >= 0 ? String.valueOf(aqiVal) : "--";
-        cv.drawText(aqiStr, wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.56f, text);
+        cv.drawText(aqiStr, wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.54f, text);
         text.setTypeface(medFace);
-        text.setTextSize(Math.max(dp(11), Math.min(dp(14), wxH * 0.14f)));
+        text.setTextSize(Math.max(dp(10), Math.min(dp(13), wxH * 0.15f)));
         text.setColor(sub);
-        drawEllipsis(cv, aqiLabel(aqiVal), wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.80f,
+        drawEllipsis(cv, aqiLabel(aqiVal), wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.79f,
                 wxMidX - wxCardRect.left - dp(26));
 
         // Right: Weather icon + Temp + Description
-        float wIconSz = Math.min(dp(34), wxH * 0.36f);
-        float wIconCx = wxMidX + dp(30);
+        float wIconSz = Math.min(dp(30), wxH * 0.36f);
+        float wIconCx = wxMidX + dp(26);
         drawWeatherIcon(cv, wx.code, wIconCx, wxCardRect.centerY(), wIconSz, accent);
-        float wTextX = wIconCx + wIconSz * 0.72f;
+        float wTextX = wIconCx + wIconSz * 0.70f;
         float wTextMax = wxCardRect.right - dp(12) - wTextX;
         text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(24), Math.min(dp(38), wxH * 0.40f)));
+        text.setTextSize(Math.max(dp(20), Math.min(dp(32), wxH * 0.40f)));
         text.setColor(fg);
-        cv.drawText(wx.temp.isEmpty() ? "--°" : wx.temp, wTextX, wxCardRect.top + wxH * 0.54f, text);
+        cv.drawText(wx.temp.isEmpty() ? "--°" : wx.temp, wTextX, wxCardRect.top + wxH * 0.53f, text);
         text.setTypeface(medFace);
-        text.setTextSize(Math.max(dp(11), Math.min(dp(14), wxH * 0.14f)));
+        text.setTextSize(Math.max(dp(10), Math.min(dp(13), wxH * 0.15f)));
         text.setColor(wx.alert.isEmpty() ? sub : warn);
         String wxDesc = !wx.alert.isEmpty() ? wx.alert : (wx.text.isEmpty() ? "No weather" : wx.text);
         drawEllipsis(cv, wxDesc, wTextX, wxCardRect.top + wxH * 0.79f, wTextMax);
 
-        // 3. Utility card (Parking timer + Fuel station while parked; Fuel station + Parking while driving)
+        // 4. Utility card (compact Parking timer + Fuel station)
         float uy = wxCardRect.bottom + gap;
         utilCardRect.set(x, uy, x + w, uy + utilH);
         drawRound(cv, utilCardRect, dp(22), card);
@@ -569,20 +619,20 @@ final class HomeView extends View {
 
     private void drawUtilRow(Canvas cv, RectF r, String title, String subtitle,
                              int fg, int sub, int accent, int iconType) {
-        float iconSz = Math.min(dp(34), r.height() * 0.42f);
-        float iconCx = r.right - dp(22) - iconSz * 0.5f;
-        float textMax = iconCx - iconSz * 0.7f - (r.left + dp(20));
+        float iconSz = Math.min(dp(28), r.height() * 0.42f);
+        float iconCx = r.right - dp(20) - iconSz * 0.5f;
+        float textMax = iconCx - iconSz * 0.7f - (r.left + dp(18));
 
         text.setTextAlign(Paint.Align.LEFT);
         text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(16), Math.min(dp(23), r.height() * 0.25f)));
+        text.setTextSize(Math.max(dp(14), Math.min(dp(20), r.height() * 0.27f)));
         text.setColor(fg);
-        drawEllipsis(cv, title, r.left + dp(20), r.top + r.height() * 0.48f, textMax);
+        drawEllipsis(cv, title, r.left + dp(18), r.top + r.height() * 0.46f, textMax);
 
         text.setTypeface(medFace);
-        text.setTextSize(Math.max(dp(11), Math.min(dp(14), r.height() * 0.16f)));
+        text.setTextSize(Math.max(dp(10), Math.min(dp(13), r.height() * 0.17f)));
         text.setColor(sub);
-        drawEllipsis(cv, subtitle, r.left + dp(20), r.top + r.height() * 0.73f, textMax);
+        drawEllipsis(cv, subtitle, r.left + dp(18), r.top + r.height() * 0.74f, textMax);
 
         if (iconType == 0) drawClockIcon(cv, iconCx, r.centerY(), iconSz, accent);
         else if (iconType == 1) drawPumpIcon(cv, iconCx, r.centerY(), iconSz, accent);

@@ -78,7 +78,6 @@ final class TripTracker implements LocationListener {
         running = false;
         pauseStartMs = System.currentTimeMillis();
         lastPersistMs = pauseStartMs;
-        Prefs.setLng(appCtx, Prefs.PARKING_START, pauseStartMs);
     }
 
     void reset() {

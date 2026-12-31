@@ -186,6 +186,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
         uiHandler.removeCallbacks(driveAlertTick);
         uiHandler.postDelayed(driveAlertTick, 1200);
         maybePromptDefaultHome();
+        if (!updateBannerDismissed) {
+            AppUpdater.checkSilently(this, (ver, ref) -> showUpdateBanner(ver));
+        }
         if (videoOpen) {
             moveVideoToBgOverlay(false);
             if (videoWeb != null) videoWeb.onResume();
@@ -1972,5 +1975,50 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
     @Override public void volumeDown() {
         if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0);
+    }
+
+    private View updateBanner;
+    private boolean updateBannerDismissed;
+    private void showUpdateBanner(String versionName) {
+        if (root == null || updateBannerDismissed) return;
+        if (updateBanner != null) {
+            try { root.removeView(updateBanner); } catch (Throwable ignored) {}
+        }
+        android.widget.LinearLayout pill = new android.widget.LinearLayout(this);
+        pill.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding((int) dp(14), (int) dp(8), (int) dp(10), (int) dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xEE1C1C1E);
+        bg.setCornerRadius(dp(20));
+        bg.setStroke((int) dp(1), 0xFF0A84FF);
+        pill.setBackground(bg);
+
+        TextView msg = new TextView(this);
+        msg.setText("Update v" + versionName + " available  \u00B7  Tap to install");
+        msg.setTextSize(13);
+        msg.setTextColor(0xFFFFFFFF);
+        msg.setOnClickListener(v -> AppUpdater.checkAndPrompt(MainActivity.this));
+        pill.addView(msg);
+
+        TextView close = new TextView(this);
+        close.setText("\u00D7");
+        close.setTextSize(16);
+        close.setTextColor(0xFFAEAEB2);
+        close.setPadding((int) dp(12), 0, (int) dp(4), 0);
+        close.setOnClickListener(v -> {
+            updateBannerDismissed = true;
+            try { root.removeView(pill); } catch (Throwable ignored) {}
+            updateBanner = null;
+        });
+        pill.addView(close);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = (int) dp(10);
+        updateBanner = pill;
+        root.addView(pill, lp);
+        pill.bringToFront();
     }
 }

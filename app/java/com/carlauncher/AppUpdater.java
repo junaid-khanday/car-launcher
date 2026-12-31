@@ -149,6 +149,36 @@ final class AppUpdater {
         t.start();
     }
 
+    interface UpdateBadgeListener {
+        void onUpdateAvailable(String versionName, String ref);
+    }
+
+    private static long lastSilentCheckMs = 0L;
+
+    static void checkSilently(final Activity act, final UpdateBadgeListener cb) {
+        if (cb == null || !Prefs.internetAvailable(act)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastSilentCheckMs < 15L * 60 * 1000) return;
+        lastSilentCheckMs = now;
+        final Handler ui = new Handler(Looper.getMainLooper());
+        Thread t = new Thread(() -> {
+            try {
+                final String ref = resolveRef(act);
+                String xml = fetchText(act, manifestUrl(act, ref), true);
+                int remoteCode = parseIntAttr(xml, "android:versionCode", -1);
+                String remoteName = parseStrAttr(xml, "android:versionName", "?");
+                PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
+                if (remoteCode > pi.versionCode) {
+                    ui.post(() -> {
+                        if (!act.isFinishing()) cb.onUpdateAvailable(remoteName, ref);
+                    });
+                }
+            } catch (Throwable ignored) {}
+        }, "carlauncher-update-silent");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static void showSetupPrompt(final Activity act, String msg) {
         if (act.isFinishing()) return;
         new AlertDialog.Builder(act)

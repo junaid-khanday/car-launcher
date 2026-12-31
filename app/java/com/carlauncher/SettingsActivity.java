@@ -53,7 +53,7 @@ public final class SettingsActivity extends Activity {
     private Dialog sheet;
 
     private static final String[] SECTIONS = {
-            "Display & look", "Region & location", "Welcome sound", "Driving",
+            "Software update", "Display & look", "Region & location", "Welcome sound", "Driving",
             "Shortcuts", "Engine & tools", "Permissions", "Home & safety", "Topway T5 MCU & CAN"
     };
 
@@ -138,6 +138,11 @@ public final class SettingsActivity extends Activity {
             drawSectionMenu();
             return;
         }
+
+        // ---- Software update ----
+        section("Software update");
+        row("Software update", "Check & install latest CarLauncher update",
+                AppUpdater.currentVersionLabel(this), v -> AppUpdater.checkAndPrompt(this));
 
         // ---- Display & look ----
         section("Display & look");
@@ -338,8 +343,6 @@ public final class SettingsActivity extends Activity {
 
         // ---- Home & safety ----
         section("Home & safety");
-        row("Software update", "Download & install latest update from GitHub",
-                AppUpdater.currentVersionLabel(this), v -> AppUpdater.checkAndPrompt(this));
         row("Floating Back chip", "Shown only over other apps",
                 onOff(FloatingBackService.enabled(this)), v -> {
             if (FloatingBackService.overlayAllowed(this)) {
@@ -485,6 +488,10 @@ public final class SettingsActivity extends Activity {
             line.setFocusable(true);
             line.setBackground(rowRipple());
             line.setOnClickListener(v -> {
+                if ("Software update".equals(title)) {
+                    AppUpdater.checkAndPrompt(this);
+                    return;
+                }
                 openSection = title;
                 searchQuery = "";
                 rebuild();
@@ -517,6 +524,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private String sectionSubtitle(String title) {
+        if ("Software update".equals(title)) return "Installed: " + AppUpdater.currentVersionLabel(this) + " · Tap to update to latest";
         if ("Display & look".equals(title)) return "Theme, brightness, fullscreen, clock, car look";
         if ("Region & location".equals(title)) {
             String r = Prefs.str(this, Prefs.REGION, "").trim();

@@ -12,8 +12,8 @@ final class CarPresets {
     }
 
     static final Preset[] ALL = new Preset[] {
-        // Swift LXI 2026 (Nov 2025-made / 2026 model, petrol manual): ARAI 24.8 km/l, 37L tank, ~165 km/h top speed.
-        new Preset("swift", "Swift LXI 2026", "hatch", 0xFFC62828, 24.8f, 165, 37f),
+        // Swift LXI 2026 (petrol manual): ARAI claimed 23-25 km/l; real-world Indian road avg 16.5 km/l, 37L tank (~4.5L reserve), ~165 km/h top speed.
+        new Preset("swift", "Swift LXI 2026", "hatch", 0xFFC62828, 16.5f, 165, 37f),
         new Preset("swift_dzire", "Swift Dzire", "sedan", 0xFFBDC3C7, 25.7f, 155, 37f),
         new Preset("baleno", "Baleno", "hatch", 0xFF2C66A6, 22.9f, 180, 37f),
         new Preset("brezza", "Brezza", "suv", 0xFFFFFFFF, 19.8f, 170, 48f),

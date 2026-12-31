@@ -396,8 +396,10 @@ final class CarGauge {
         float tank = Prefs.flt(c, Prefs.CAR_TANK_L, 0f);
         if (tank <= 0f) tank = preset.tankL;
         float fuel = Prefs.flt(c, Prefs.CAR_FUEL_L, 0f);
-        float rangeKm = (mileage > 0 && fuel > 0) ? (mileage * fuel) : 0f;
-        String range = rangeKm > 0 ? fmtKm(rangeKm, mph) : "--";
+        // Real-car DTE subtracts ~4.5L reserve on standard tanks (e.g. ~17L at 16.5 km/l -> ~205 km range)
+        float usableFuel = (tank >= 25f) ? Math.max(0f, fuel - 4.5f) : fuel;
+        float rangeKm = (mileage > 0 && usableFuel > 0) ? (mileage * usableFuel) : 0f;
+        String range = rangeKm > 0 ? fmtKm(rangeKm, mph) : (fuel > 0 ? "Low" : "--");
         drawStat(cv, r.left + dp(8) + colW * 3.5f, baseY, colW, row1H, "RANGE", range, fg, sub);
 
         // Divider between stat rows
@@ -405,13 +407,19 @@ final class CarGauge {
         paint.setColor(divider);
         cv.drawRect(r.left + dp(10), baseY + row1H, r.right - dp(10), baseY + row1H + dp(1), paint);
 
-        // Stats row 2: MILEAGE and FUEL (with visible fuel bar) styled like ODO / TRIP
+        // Stats row 2: MILEAGE (live instant · avg when driving, real-world avg when parked) and FUEL
         float row2Top = baseY + row1H + dp(1);
         float wideW = (r.width() - dp(16)) / 2f;
-        String mileageTxt = mileage > 0f
-                ? String.format(Locale.US, "%.1f km/l", mileage)
-                : "-- km/l";
-        drawStat(cv, r.left + dp(8) + wideW * 0.5f, row2Top, wideW, row2H, "MILEAGE", mileageTxt, fg, sub);
+        String mileageLabel = speedKmh > 2f ? "MILEAGE · AVG" : "AVG MILEAGE";
+        String mileageTxt;
+        if (mileage > 0f && speedKmh > 2f) {
+            float factor = speedKmh < 15f ? 0.65f : (speedKmh < 30f ? 0.85f : (speedKmh < 55f ? 1.10f : (speedKmh <= 80f ? 1.25f : 0.95f)));
+            float instMileage = mileage * factor;
+            mileageTxt = String.format(Locale.US, "%.1f · %.1f km/l", instMileage, mileage);
+        } else {
+            mileageTxt = mileage > 0f ? String.format(Locale.US, "%.1f km/l", mileage) : "-- km/l";
+        }
+        drawStat(cv, r.left + dp(8) + wideW * 0.5f, row2Top, wideW, row2H, mileageLabel, mileageTxt, fg, sub);
 
         String fuelTxt = fuel > 0f
                 ? String.format(Locale.US, "%.1f / %.0f L", fuel, tank > 0f ? tank : 0f)

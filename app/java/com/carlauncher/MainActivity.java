@@ -127,6 +127,13 @@ public final class MainActivity extends android.app.Activity implements HomeView
             Prefs.setBool(this, "parking_manual_v1", true);
             Prefs.setLng(this, Prefs.PARKING_START, 0);
         }
+        if (!Prefs.bool(this, "swift_real_mileage_v1", false)) {
+            Prefs.setBool(this, "swift_real_mileage_v1", true);
+            if ("swift".equals(Prefs.str(this, Prefs.CAR_MODEL, "swift"))
+                    && Prefs.flt(this, Prefs.CAR_MILEAGE, 24.8f) >= 23f) {
+                Prefs.setFlt(this, Prefs.CAR_MILEAGE, 16.5f);
+            }
+        }
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);

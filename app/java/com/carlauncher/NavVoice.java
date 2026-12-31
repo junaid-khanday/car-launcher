@@ -48,6 +48,7 @@ final class NavVoice {
     private long lastSpeakMs;
     private long lastFetchMs;
     private long lastHudMs;
+    private String pendingUrgentText;
     private String destName = "";
     private String instruction = "";
     private int routeMeters;
@@ -84,6 +85,9 @@ final class NavVoice {
                                     .build());
                         }
                         ttsReady = true;
+                        String q = pendingUrgentText;
+                        pendingUrgentText = null;
+                        if (q != null) speak(q, true);
                     } catch (Throwable ignored) {}
                 }
             });
@@ -91,6 +95,9 @@ final class NavVoice {
             tts = null;
         }
     }
+
+    /** Pre-initialize TTS so gear and speed alerts speak with zero delay. */
+    synchronized void warmup() { ensureTts(); }
 
     /** Public alert for non-nav warnings (speed limit / gear). */
     synchronized void announce(String text, boolean urgent) {
@@ -103,7 +110,7 @@ final class NavVoice {
         if (!urgent && now - lastSpeakMs < 3500) return;
         ensureTts();
         if (!ttsReady || tts == null) {
-            // don't consume throttle when TTS isn't ready yet; try again next tick
+            if (urgent) pendingUrgentText = text;
             return;
         }
         lastSpeakMs = now;

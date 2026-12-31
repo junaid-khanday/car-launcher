@@ -163,6 +163,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
         applyWindowMode();
         FloatingBackService.sync(this);
         if (media != null) media.refresh();
+        uiHandler.removeCallbacks(driveAlertTick);
+        uiHandler.postDelayed(driveAlertTick, 1200);
         maybePromptDefaultHome();
         if (videoOpen) {
             moveVideoToBgOverlay(false);
@@ -313,6 +315,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private void checkDriveAlerts() {
         if (trip == null) return;
         float speed = trip.displaySpeedKmh();
+        if (speed > 2f) {
+            ensureNavVoice();
+            if (navVoice != null) navVoice.warmup();
+        }
         int limit = Prefs.integer(this, Prefs.SPEED_LIMIT, 0);
         long now = System.currentTimeMillis();
         if (limit > 0 && speed > limit + 1f) {
@@ -326,12 +332,21 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (now - lastOverspeedVoiceMs > 4000) lastOverspeedVoiceMs = now - 5000;
         }
 
-        int gear = gearForSpeed(speed);
+        int gear = -1;
+        if (view != null && view.vehicle != null) {
+            String mg = view.vehicle.state().gear;
+            if ("1".equals(mg) || "2".equals(mg) || "3".equals(mg) || "4".equals(mg) || "5".equals(mg)) {
+                gear = Integer.parseInt(mg);
+            } else if ("R".equals(mg) || "N".equals(mg) || "P".equals(mg)) {
+                gear = 0;
+            }
+        }
+        if (gear < 0) gear = gearForSpeed(speed);
         if (gear <= 0) { lastAnnouncedGear = 0; lastAnnouncedDownGear = 0; return; }
         if (shouldSuggestUp(speed, gear)) {
             if (gear != lastAnnouncedGear && now - lastGearVoiceMs > 5000) {
                 ensureNavVoice();
-                if (navVoice != null) navVoice.announce("Shift up. Gear " + (gear + 1) + ".", true);
+                if (navVoice != null) navVoice.announce("Shift up to gear " + (gear + 1) + ".", true);
                 lastAnnouncedGear = gear;
                 lastAnnouncedDownGear = -1;
                 lastGearVoiceMs = now;
@@ -339,7 +354,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         } else if (shouldSuggestDown(speed, gear)) {
             if (gear != lastAnnouncedDownGear && now - lastGearVoiceMs > 5000) {
                 ensureNavVoice();
-                if (navVoice != null) navVoice.announce("Shift down. Gear " + (gear - 1) + ".", true);
+                if (navVoice != null) navVoice.announce("Shift down to gear " + (gear - 1) + ".", true);
                 lastAnnouncedDownGear = gear;
                 lastAnnouncedGear = -1;
                 lastGearVoiceMs = now;

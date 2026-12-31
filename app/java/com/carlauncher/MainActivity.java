@@ -295,24 +295,25 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
     private boolean shouldSuggestUp(float kmh, int gear) {
         switch (gear) {
-            case 1: return kmh > 10f;
-            case 2: return kmh > 22f;
-            case 3: return kmh > 38f;
-            case 4: return kmh > 60f;
+            case 1: return kmh >= 9f;
+            case 2: return kmh >= 21f;
+            case 3: return kmh >= 37f;
+            case 4: return kmh >= 59f;
             default: return false; // 5th is top gear
         }
     }
     private boolean shouldSuggestDown(float kmh, int gear) {
         switch (gear) {
-            case 2: return kmh < 13f;
-            case 3: return kmh < 26f;
-            case 4: return kmh < 43f;
-            case 5: return kmh < 66f;
+            case 2: return kmh <= 16f;
+            case 3: return kmh <= 30f;
+            case 4: return kmh <= 47f;
+            case 5: return kmh <= 70f;
             default: return false;
         }
     }
     private int lastAnnouncedDownGear = -1;
     private int lastCurrentGear = -1;
+    private float lastAlertSpeed = 0f;
     private void checkDriveAlerts() {
         if (trip == null) return;
         float speed = trip.displaySpeedKmh();
@@ -358,21 +359,22 @@ public final class MainActivity extends android.app.Activity implements HomeView
             ensureNavVoice();
             if (navVoice != null) navVoice.announceQueued("Gear " + gear + ".");
         }
-        if (shouldSuggestUp(speed, gear)) {
-            if (gear != lastAnnouncedGear && now - lastGearVoiceMs > 3000) {
+        boolean accel = speed >= lastAlertSpeed - 0.3f;
+        boolean decel = speed <= lastAlertSpeed + 0.3f && speed < lastAlertSpeed;
+        lastAlertSpeed = speed;
+        if (accel && shouldSuggestUp(speed, gear)) {
+            if (gear != lastAnnouncedGear) {
                 ensureNavVoice();
                 if (navVoice != null) navVoice.announceQueued("Shift up to gear " + (gear + 1) + ".");
                 lastAnnouncedGear = gear;
                 lastAnnouncedDownGear = -1;
-                lastGearVoiceMs = now;
             }
-        } else if (shouldSuggestDown(speed, gear)) {
-            if (gear != lastAnnouncedDownGear && now - lastGearVoiceMs > 3000) {
+        } else if (decel && shouldSuggestDown(speed, gear)) {
+            if (gear != lastAnnouncedDownGear) {
                 ensureNavVoice();
                 if (navVoice != null) navVoice.announceQueued("Shift down to gear " + (gear - 1) + ".");
                 lastAnnouncedDownGear = gear;
                 lastAnnouncedGear = -1;
-                lastGearVoiceMs = now;
             }
         } else {
             if (gear != lastAnnouncedGear) lastAnnouncedGear = -1;

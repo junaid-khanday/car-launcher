@@ -878,31 +878,11 @@ final class HomeView extends View {
     private void drawDrawerOverlay(Canvas cv, int w, int h, int bg, int card, int pressBg,
                                    int divider, int fg, int sub, int accent) {
         cv.drawColor(bg);
-        float pad = dp(12), gap = dp(8), barH = dp(46);
-        String[] labels = {"Settings", "Stock home", "Close"};
-        float closeW = dp(110);
-        float pillW = (w - pad * 2 - closeW - gap * 2) / 2f;
+        float pad = dp(12), gap = dp(8);
         for (int i = 0; i < 5; i++) drawerBtns[i].setEmpty();
-        for (int i = 0; i < 2; i++) {
-            float bx = pad + i * (pillW + gap);
-            // map to indices 2=Settings,3=Stock home in hit IDs for compatibility
-            drawerBtns[i + 2].set(bx, pad, bx + pillW, pad + barH);
-        }
-        drawerBtns[4].set(w - pad - closeW, pad, w - pad, pad + barH);
-
-        int[] drawIdx = {2, 3, 4};
-        for (int k = 0; k < drawIdx.length; k++) {
-            int i = drawIdx[k];
-            drawRound(cv, drawerBtns[i], dp(22), pressed == HIT_DRAWER_CAR + i ? pressBg : card);
-            text.setTextAlign(Paint.Align.CENTER);
-            text.setTypeface(boldFace);
-            text.setTextSize(dp(14));
-            text.setColor(i == 4 ? accent : fg);
-            cv.drawText(labels[k], drawerBtns[i].centerX(), drawerBtns[i].centerY() + dp(5), text);
-        }
 
         if (drawerApps == null) drawerApps = Apps.launchableApps(c);
-        float top = pad + barH + gap;
+        float top = pad;
         cv.save();
         cv.clipRect(0, top, w, h);
         drawerCols = w >= dp(900) ? 5 : (w >= dp(640) ? 4 : 3);
@@ -1500,6 +1480,10 @@ final class HomeView extends View {
                 pressed = -1;
                 longPressTarget = -1;
                 if (ok) activate(target, x, y);
+                else if (drawerOpen && !carPickerOpen && !scrolling && target == -1
+                        && ev.getActionMasked() == MotionEvent.ACTION_UP) {
+                    closeDrawer();
+                }
                 invalidate();
                 return true;
         }

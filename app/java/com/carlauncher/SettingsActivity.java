@@ -402,7 +402,7 @@ public final class SettingsActivity extends Activity {
 
     private LinearLayout settingsHeader() {
         String title = searchOpen ? "Search settings"
-                : (searching() ? "Search results" : (openSection == null ? "Settings" : openSection));
+                : (searching() ? "Search results" : (openSection == null ? "Car Settings" : openSection));
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setBackgroundColor(pal.bg);

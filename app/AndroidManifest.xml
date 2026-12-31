@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.carlauncher"
-    android:versionCode="33"
-    android:versionName="0.9.24">
+    android:versionCode="34"
+    android:versionName="0.9.25">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
 
@@ -57,8 +57,14 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".SettingsActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|uiMode" />
+        <activity android:name=".SettingsActivity" android:exported="true"
+            android:label="Car Settings"
+            android:configChanges="orientation|screenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <activity android:name=".AppPickerActivity" android:exported="false"
             android:configChanges="orientation|screenSize|uiMode" />
         <activity android:name=".EngineActivity" android:exported="false"

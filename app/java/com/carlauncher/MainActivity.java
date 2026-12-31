@@ -49,6 +49,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private boolean videoIsLocal;
     private boolean videoFullscreen;
     private boolean videoControlsVisible;
+    private FrameLayout bgVideoOverlay;
     private final Runnable hideVideoControls = new Runnable() {
         @Override public void run() { setVideoControlsVisible(false); }
     };
@@ -164,6 +165,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (media != null) media.refresh();
         maybePromptDefaultHome();
         if (videoOpen) {
+            moveVideoToBgOverlay(false);
             if (videoWeb != null) videoWeb.onResume();
             syncVideoOverlay();
         }
@@ -183,6 +185,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.removeCallbacks(driveAlertTick);
         // Keep videoWeb playing across Camera, Navigation, Settings, etc. until user pauses or closes it.
+        if (videoOpen && videoWeb != null && !videoIsLocal && !isFinishing()) {
+            moveVideoToBgOverlay(true);
+        }
         if (mapWeb != null) mapWeb.onPause();
         if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
         view.onPause();
@@ -417,6 +422,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             return;
         }
         if (videoOpen) {
+            moveVideoToBgOverlay(false);
             closeInCardVideo();
             return;
         }
@@ -962,7 +968,53 @@ public final class MainActivity extends android.app.Activity implements HomeView
         applyWebCardScale(w, h, false);
     }
 
+    private void moveVideoToBgOverlay(boolean toBg) {
+        if (videoWeb == null || videoIsLocal) return;
+        WindowManager appWm = (WindowManager) getApplicationContext().getSystemService(WINDOW_SERVICE);
+        if (toBg) {
+            if (bgVideoOverlay != null || !android.provider.Settings.canDrawOverlays(this) || appWm == null) return;
+            try {
+                if (videoWeb.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) videoWeb.getParent()).removeView(videoWeb);
+                }
+                bgVideoOverlay = new FrameLayout(getApplicationContext());
+                bgVideoOverlay.addView(videoWeb, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        1, 1,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                        android.graphics.PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.x = 0; lp.y = 0;
+                appWm.addView(bgVideoOverlay, lp);
+            } catch (Throwable ignored) {
+                moveVideoToBgOverlay(false);
+            }
+        } else {
+            if (bgVideoOverlay != null) {
+                try { bgVideoOverlay.removeView(videoWeb); } catch (Throwable ignored) {}
+                if (appWm != null) {
+                    try { appWm.removeView(bgVideoOverlay); } catch (Throwable ignored) {}
+                }
+                bgVideoOverlay = null;
+            }
+            if (videoHost != null && videoWeb.getParent() != videoHost) {
+                try {
+                    if (videoWeb.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) videoWeb.getParent()).removeView(videoWeb);
+                    }
+                    videoHost.addView(videoWeb, 0, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private void closeInCardVideo() {
+        moveVideoToBgOverlay(false);
         videoOpen = false;
         exitCustomVideoView();
         videoIsLocal = false;
@@ -1530,6 +1582,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @Override public void goBack() {
         if (mapFullscreen && mapOpen) { toggleMapFullscreen(); return; }
         if (videoOpen) {
+            moveVideoToBgOverlay(false);
             if (videoCustomView != null) { exitCustomVideoView(); return; }
             if (videoFullscreen) { toggleVideoFullscreen(); return; }
             if (videoWeb != null && videoWeb.canGoBack()) { videoWeb.goBack(); return; }

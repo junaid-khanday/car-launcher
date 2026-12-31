@@ -345,20 +345,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         if (gear < 0) gear = gearForSpeed(speed);
         if (gear <= 0) {
-            if ("R".equals(view != null && view.vehicle != null ? view.vehicle.state().gear : "") && lastCurrentGear != -2) {
-                lastCurrentGear = -2;
-                ensureNavVoice();
-                if (navVoice != null) navVoice.announceQueued("Reverse gear.");
-            } else if (gear == 0) {
-                lastCurrentGear = 0;
-            }
-            lastAnnouncedGear = 0; lastAnnouncedDownGear = 0; return;
+            lastCurrentGear = 0;
+            lastAnnouncedGear = 0;
+            lastAnnouncedDownGear = 0;
+            return;
         }
-        if (gear != lastCurrentGear) {
-            lastCurrentGear = gear;
-            ensureNavVoice();
-            if (navVoice != null) navVoice.announceQueued("Gear " + gear + ".");
-        }
+        lastCurrentGear = gear;
         boolean accel = speed >= lastAlertSpeed - 0.3f;
         boolean decel = speed <= lastAlertSpeed + 0.3f && speed < lastAlertSpeed;
         lastAlertSpeed = speed;

@@ -9,20 +9,32 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.WindowManager;
 
-/** Opens the launcher at head-unit start when enabled, and plays the welcome voice. */
+/** Opens the launcher at head-unit start / ignition ACC-on when enabled, and plays the welcome voice. */
 public final class BootReceiver extends BroadcastReceiver {
+    private static final Handler H = new Handler(Looper.getMainLooper());
+
     @Override public void onReceive(final Context c, Intent intent) {
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+        if (intent == null || intent.getAction() == null) return;
         if (Prefs.bool(c, Prefs.OPEN_AT_START, true)) {
-            bringHome(c, 0);
-            // Some Topway stock launchers appear a few seconds after boot and cover ours.
-            if (Settings.canDrawOverlays(c)) {
-                new Handler(Looper.getMainLooper()).postDelayed(() -> bringHome(c, 1), 3500);
-                new Handler(Looper.getMainLooper()).postDelayed(() -> bringHome(c, 2), 8000);
-            }
+            scheduleBringHome(c);
         }
         Welcome.maybe(c);
         FloatingBackService.sync(c);
+    }
+
+    static void scheduleBringHome(final Context c) {
+        final Context app = c.getApplicationContext();
+        bringHome(app, 0);
+        // Topway/T5 stock launchers often launch 2-8s after boot or ACC-on and cover the default launcher.
+        int[] delays = {2000, 5000, 9000};
+        for (int i = 0; i < delays.length; i++) {
+            final int attempt = i + 1;
+            H.postDelayed(() -> {
+                if (!FloatingBackService.isOwnActivityActive()) {
+                    bringHome(app, attempt);
+                }
+            }, delays[i]);
+        }
     }
 
     private static void bringHome(Context c, int attempt) {

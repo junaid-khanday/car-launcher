@@ -5,8 +5,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -33,6 +35,24 @@ public final class FloatingBackService extends Service {
     private static volatile FloatingBackService instance;
     private final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable applyVis = this::updateNow;
+
+    static boolean isOwnActivityActive() { return ownActivities > 0; }
+
+    private final BroadcastReceiver wakeReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_SCREEN_ON.equals(act)
+                    || Intent.ACTION_USER_PRESENT.equals(act)
+                    || "com.tw.acc.on".equals(act)
+                    || "com.ts.main.ACC_ON".equals(act)
+                    || "com.xyauto.acc.on".equals(act)) {
+                if (Prefs.bool(c, Prefs.OPEN_AT_START, true)) {
+                    BootReceiver.scheduleBringHome(c);
+                }
+            }
+        }
+    };
 
     static void notifyActivity(boolean resumed) {
         FloatingBackService s = instance;
@@ -70,6 +90,20 @@ public final class FloatingBackService extends Service {
         super.onCreate();
         instance = this;
         ((Application) getApplicationContext()).registerActivityLifecycleCallbacks(callbacks);
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_USER_PRESENT);
+        f.addAction("com.tw.acc.on");
+        f.addAction("com.ts.main.ACC_ON");
+        f.addAction("com.xyauto.acc.on");
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(wakeReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(wakeReceiver, f);
+            }
+        } catch (Throwable ignored) {}
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -173,6 +207,7 @@ public final class FloatingBackService extends Service {
     @Override public void onDestroy() {
         h.removeCallbacks(applyVis);
         instance = null;
+        try { unregisterReceiver(wakeReceiver); } catch (Throwable ignored) {}
         try {
             ((Application) getApplicationContext()).unregisterActivityLifecycleCallbacks(callbacks);
         } catch (Exception ignored) {}

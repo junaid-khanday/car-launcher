@@ -312,6 +312,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
     }
     private int lastAnnouncedDownGear = -1;
+    private int lastCurrentGear = -1;
     private void checkDriveAlerts() {
         if (trip == null) return;
         float speed = trip.displaySpeedKmh();
@@ -342,7 +343,24 @@ public final class MainActivity extends android.app.Activity implements HomeView
             }
         }
         if (gear < 0) gear = gearForSpeed(speed);
-        if (gear <= 0) { lastAnnouncedGear = 0; lastAnnouncedDownGear = 0; return; }
+        if (gear <= 0) {
+            if ("R".equals(view != null && view.vehicle != null ? view.vehicle.state().gear : "") && lastCurrentGear != -2) {
+                lastCurrentGear = -2;
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announce("Reverse gear.", false);
+            } else if (gear == 0) {
+                lastCurrentGear = 0;
+            }
+            lastAnnouncedGear = 0; lastAnnouncedDownGear = 0; return;
+        }
+        if (gear != lastCurrentGear) {
+            lastCurrentGear = gear;
+            if (!shouldSuggestUp(speed, gear) && !shouldSuggestDown(speed, gear) && now - lastGearVoiceMs > 2000) {
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announce("Gear " + gear + ".", false);
+                lastGearVoiceMs = now;
+            }
+        }
         if (shouldSuggestUp(speed, gear)) {
             if (gear != lastAnnouncedGear && now - lastGearVoiceMs > 5000) {
                 ensureNavVoice();

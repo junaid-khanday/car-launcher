@@ -874,7 +874,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
         } else {
             // Render WebView at >= 540px wide and scale down so pages stay in normal landscape layout
             // (never triggers tiny-viewport pause guards and gives crisp, spacious controls).
-            float factor = Math.max(1f, 540f / Math.max(1f, cardW));
+            float minW = Math.max(540f, dp(440));
+            float factor = Math.max(1f, minW / Math.max(1f, cardW));
             int webW = Math.round(cardW * factor);
             int webH = Math.round(cardH * factor);
             if (wlp.width != webW || wlp.height != webH) {

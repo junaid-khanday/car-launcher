@@ -317,11 +317,6 @@ public final class SettingsActivity extends Activity {
                 Prefs.str(this, Prefs.OBD_PLUG, "").isEmpty() ? "Not set" : Prefs.str(this, Prefs.OBD_PLUG, ""));
         row("Engine data (OBD-II)", "Live readings & fault codes", plug,
                 v -> startActivity(new Intent(this, EngineActivity.class)));
-        row("Fuel Log", "Optional companion app", fuelLabel(), v -> {
-            Intent i = Shortcuts.fuelLog(this);
-            if (i == null) Toast.makeText(this, "Fuel Log not installed", Toast.LENGTH_SHORT).show();
-            else startActivity(i);
-        });
         row("Guided setup", "Step-by-step checklist", "Open",
                 v -> startActivity(new Intent(this, SetupActivity.class)));
         row("Diagnostics", "Check permissions & last crash", "Open",
@@ -533,7 +528,7 @@ public final class SettingsActivity extends Activity {
         if ("Welcome sound".equals(title)) return "Greeting, sound file, record, delay";
         if ("Driving".equals(title)) return "Units, speed limit, weather, trip, boot";
         if ("Shortcuts".equals(title)) return "Android Auto, Maps, quick icons, hidden apps";
-        if ("Engine & tools".equals(title)) return "OBD-II, Fuel Log, setup & diagnostics";
+        if ("Engine & tools".equals(title)) return "OBD-II, setup & diagnostics";
         if ("Permissions".equals(title)) return "GPS and song access";
         if ("Home & safety".equals(title)) return "Software update, Floating Back, default Home";
         return "MCU broadcast keys for steering/gear/RPM";
@@ -1266,10 +1261,6 @@ public final class SettingsActivity extends Activity {
                 ? Apps.fromComponent(this, id.substring(0, slash), id.substring(slash + 1))
                 : Apps.fromPackage(this, id);
         return r == null ? "Auto" : r.label;
-    }
-
-    private String fuelLabel() {
-        return Shortcuts.fuelLog(this) == null ? "Not installed" : "Installed";
     }
 
     private String shortMsg(String s) {

@@ -51,8 +51,7 @@ public final class AppPickerActivity extends Activity {
                     {"auto:maps", "Maps", "Shortcut"},
                     {"auto:home", "Home address", "Shortcut"},
                     {"auto:work", "Work address", "Shortcut"},
-                    {"auto:aa", "Android Auto", "Shortcut"},
-                    {"auto:fuel", "Fuel Log", "Shortcut"}
+                    {"auto:aa", "Android Auto", "Shortcut"}
             };
             for (String[] p : presets) { labels.add(p[1]); subs.add(p[2]); ids.add(p[0]); }
         }

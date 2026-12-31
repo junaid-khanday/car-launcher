@@ -65,11 +65,6 @@ final class Shortcuts {
         return null;
     }
 
-    static Intent fuelLog(Context c) {
-        Intent i = c.getPackageManager().getLaunchIntentForPackage("fuellog.mileage");
-        return i == null ? null : i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-    }
-
     static boolean autoEnabled(Context c) { return !"off".equals(Prefs.str(c, Prefs.AUTO_APP, "off")); }
 
     static Intent button(Context c, int slot) {
@@ -79,7 +74,6 @@ final class Shortcuts {
             if ("auto:home".equals(id)) return place(Prefs.str(c, Prefs.HOME_GEO, ""));
             if ("auto:work".equals(id)) return place(Prefs.str(c, Prefs.WORK_GEO, ""));
             if ("auto:aa".equals(id)) return androidAuto(c);
-            if ("auto:fuel".equals(id)) return fuelLog(c);
             return null;
         }
         int slash = id.indexOf('/');
@@ -95,7 +89,6 @@ final class Shortcuts {
         if ("auto:home".equals(id)) return "Home";
         if ("auto:work".equals(id)) return "Work";
         if ("auto:aa".equals(id)) return "Android Auto";
-        if ("auto:fuel".equals(id)) return "Fuel Log";
         if (id.isEmpty() || id.startsWith("auto:")) return BUTTON_NAMES[slot];
         int slash = id.indexOf('/');
         Apps.Resolved r = slash > 0

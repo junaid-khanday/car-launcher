@@ -24,6 +24,15 @@ final class MediaHub {
     private final MediaSessionManager.OnActiveSessionsChangedListener sessionListener;
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaController active;
+    private boolean listenerRegistered;
+    private final MediaController.Callback ctrlCallback = new MediaController.Callback() {
+        @Override public void onPlaybackStateChanged(PlaybackState state) {
+            if (cb != null) main.post(new Runnable() { @Override public void run() { cb.onChanged(); } });
+        }
+        @Override public void onMetadataChanged(android.media.MediaMetadata metadata) {
+            if (cb != null) main.post(new Runnable() { @Override public void run() { cb.onChanged(); } });
+        }
+    };
     private Bitmap artSource;
     private Bitmap artScaled;
 
@@ -40,6 +49,7 @@ final class MediaHub {
         if (msm != null && hasPermission()) {
             try {
                 msm.addOnActiveSessionsChangedListener(sessionListener, listener);
+                listenerRegistered = true;
             } catch (SecurityException ignored) {
             }
         }
@@ -54,8 +64,15 @@ final class MediaHub {
     boolean hasPermission() { return hasPermission(c); }
 
     void refresh() {
+        MediaController prev = active;
         active = null;
         if (msm != null && hasPermission()) {
+            if (!listenerRegistered) {
+                try {
+                    msm.addOnActiveSessionsChangedListener(sessionListener, listener);
+                    listenerRegistered = true;
+                } catch (SecurityException ignored) {}
+            }
             try {
                 List<MediaController> list = msm.getActiveSessions(listener);
                 long best = -1;
@@ -71,13 +88,22 @@ final class MediaHub {
             } catch (SecurityException ignored) {
             }
         }
+        if (prev != active) {
+            if (prev != null) try { prev.unregisterCallback(ctrlCallback); } catch (Throwable ignored) {}
+            if (active != null) try { active.registerCallback(ctrlCallback, main); } catch (Throwable ignored) {}
+        }
         if (cb != null) cb.onChanged();
     }
 
     void close() {
-        if (msm != null && hasPermission()) {
+        if (active != null) {
+            try { active.unregisterCallback(ctrlCallback); } catch (Throwable ignored) {}
+            active = null;
+        }
+        if (msm != null && listenerRegistered) {
             try { msm.removeOnActiveSessionsChangedListener(sessionListener); }
             catch (SecurityException ignored) {}
+            listenerRegistered = false;
         }
     }
 

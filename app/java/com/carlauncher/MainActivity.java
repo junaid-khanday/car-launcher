@@ -111,6 +111,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         trip = TripTracker.shared(this);
         media = new MediaHub(this, new MediaHub.Callback() {
             @Override public void onChanged() {
+                if (videoOpen && media != null && media.isPlaying()) closeInCardVideo();
                 if (view != null) view.invalidate();
             }
         });
@@ -156,6 +157,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         view.onResume();
         applyWindowMode();
         FloatingBackService.sync(this);
+        if (media != null) media.refresh();
         maybePromptDefaultHome();
         if (videoOpen) {
             if (videoWeb != null) videoWeb.onResume();
@@ -176,7 +178,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         FloatingBackService.notifyActivity(false);
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.removeCallbacks(driveAlertTick);
-        if (videoWeb != null) videoWeb.onPause();
+        // Keep videoWeb playing across Camera, Navigation, Settings, etc. until user pauses or closes it.
         if (mapWeb != null) mapWeb.onPause();
         if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
         view.onPause();
@@ -735,6 +737,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (videoIsLocal || videoWeb == null) return;
         final boolean fillCard = !videoFullscreen;
         String js = "(function(){"
+                + "if(!window.__clVisKeep){window.__clVisKeep=1;try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}}"
                 + "var id='cl-yt-css';var s=document.getElementById(id);"
                 + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
                 + "var isWatch=location.pathname.indexOf('/watch')>=0||location.search.indexOf('v=')>=0;"
@@ -911,7 +914,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     private void syncVideoOverlay() {
         if (!videoOpen || videoHost == null) return;
-        boolean movingFast = trip.hasFix() && trip.speedKmh() > 8f;
+        boolean movingFast = false; // Never auto-pause YouTube while driving or navigating
         if (movingFast) {
             videoHost.setVisibility(View.GONE);
             if (videoWeb != null) { try { videoWeb.onPause(); } catch (Throwable ignored) {} }

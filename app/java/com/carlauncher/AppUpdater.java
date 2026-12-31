@@ -89,7 +89,9 @@ final class AppUpdater {
             } catch (Exception e) {
                 ui.post(() -> {
                     if (prog.isShowing()) prog.dismiss();
-                    Toast.makeText(act, "Update check failed (check Wi-Fi)", Toast.LENGTH_SHORT).show();
+                    String msg = e.getMessage();
+                    if (msg == null || msg.trim().isEmpty()) msg = e.getClass().getSimpleName();
+                    Toast.makeText(act, "Update check failed: " + msg, Toast.LENGTH_LONG).show();
                 });
             }
         }, "carlauncher-update-check");
@@ -174,11 +176,17 @@ final class AppUpdater {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(10000);
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"))) {
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line).append('\n');
-            return sb.toString();
+        conn.setRequestProperty("User-Agent", "CarLauncherLite");
+        try {
+            int code = conn.getResponseCode();
+            if (code == 404) throw new Exception("HTTP 404 (repo is private or file missing)");
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                return sb.toString();
+            }
         } finally {
             conn.disconnect();
         }

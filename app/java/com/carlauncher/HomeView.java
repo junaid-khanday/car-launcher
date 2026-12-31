@@ -65,7 +65,7 @@ final class HomeView extends View {
 
     private static final int HIT_GAUGE = 1,
             HIT_MAP = 10, HIT_WORK = 11, HIT_HOME = 12,
-            HIT_AQI_WX = 20,
+            HIT_DATETIME = 19, HIT_AQI_WX = 20,
             HIT_UTIL_TOP = 30, HIT_UTIL_BOT = 31,
             HIT_MEDIA_CARD = 40, HIT_MEDIA_PREV = 41, HIT_MEDIA_PLAY = 42, HIT_MEDIA_NEXT = 43,
             HIT_MEDIA_VIDEO = 44,
@@ -505,7 +505,7 @@ final class HomeView extends View {
         // 2. Date & Time card (same height as AQI & Weather card)
         float dty = mapCardRect.bottom + gap;
         dateTimeCardRect.set(x, dty, x + w, dty + dtH);
-        drawRound(cv, dateTimeCardRect, dp(22), card);
+        drawRound(cv, dateTimeCardRect, dp(22), pressed == HIT_DATETIME ? pressBg : card);
 
         long clockMs = System.currentTimeMillis();
         if (Prefs.bool(c, Prefs.GPS_CLOCK, false) && trip.hasFix() && trip.locationTime() > 0) {
@@ -1427,6 +1427,7 @@ final class HomeView extends View {
         if (mapTopRect.contains(x, y)) return HIT_MAP;
         if (workRect.contains(x, y)) return HIT_WORK;
         if (homeRect.contains(x, y)) return HIT_HOME;
+        if (dateTimeCardRect.contains(x, y)) return HIT_DATETIME;
         if (wxCardRect.contains(x, y)) return HIT_AQI_WX;
         if (utilTopRect.contains(x, y)) return HIT_UTIL_TOP;
         if (utilBotRect.contains(x, y)) return HIT_UTIL_BOT;
@@ -1531,6 +1532,9 @@ final class HomeView extends View {
                 if (!hm.isEmpty()) actions.openInCardMap(hm); else showGeoPrompt(Prefs.HOME_GEO, "Home address");
                 break;
             }
+            case HIT_DATETIME:
+                actions.launch(new Intent(android.provider.Settings.ACTION_DATE_SETTINGS));
+                break;
             case HIT_AQI_WX: {
                 // left side = AQI, right side = weather
                 if (x < wxCardRect.centerX()) actions.openAqiPage();

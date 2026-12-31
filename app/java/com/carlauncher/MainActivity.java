@@ -122,6 +122,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         setContentView(root);
 
         if (Prefs.bool(this, Prefs.MUTE, false)) audio.setStreamMute(AudioManager.STREAM_MUSIC, true);
+        if (!Prefs.bool(this, "parking_manual_v1", false)) {
+            Prefs.setBool(this, "parking_manual_v1", true);
+            Prefs.setLng(this, Prefs.PARKING_START, 0);
+        }
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);

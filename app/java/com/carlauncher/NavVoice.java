@@ -104,6 +104,22 @@ final class NavVoice {
         speak(text, urgent);
     }
 
+    /** Queues a short status announcement (e.g. gear change) without dropping it on the 3.5s nav throttle. */
+    synchronized void announceQueued(String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        ensureTts();
+        if (!ttsReady || tts == null) {
+            pendingUrgentText = text;
+            return;
+        }
+        try {
+            Bundle b = new Bundle();
+            b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,
+                    android.media.AudioManager.STREAM_MUSIC);
+            tts.speak(text, TextToSpeech.QUEUE_ADD, b, "nav_" + System.currentTimeMillis());
+        } catch (Throwable ignored) {}
+    }
+
     private synchronized void speak(String text, boolean urgent) {
         if (text == null || text.trim().isEmpty()) return;
         long now = System.currentTimeMillis();

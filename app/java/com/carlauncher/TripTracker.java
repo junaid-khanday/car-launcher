@@ -246,7 +246,10 @@ final class TripTracker implements LocationListener {
     @Override public void onProviderDisabled(String provider) {}
 
     // ---- Demo/simulation (for emulator/testing real-time cluster behavior) ----
-    void startSimulation(float totalKm, float minKmh, float maxKmh) { startSimulation(totalKm, minKmh, maxKmh, 60f); }
+    void startSimulation(float totalKm, float minKmh, float maxKmh) {
+        float autoScale = totalKm <= 0f ? 15f : Math.min(60f, Math.max(12f, totalKm * 3f));
+        startSimulation(totalKm, minKmh, maxKmh, autoScale);
+    }
     void startSimulation(float totalKm, float minKmh, float maxKmh, float timeScale) {
         stopSimulation();
         simRemainingKm = Math.max(0f, totalKm);

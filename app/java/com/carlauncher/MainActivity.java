@@ -271,7 +271,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
             float km = i.getFloatExtra("start_sim_km", 0f);
             float min = i.getFloatExtra("sim_min_kmh", 40f);
             float max = i.getFloatExtra("sim_max_kmh", 80f);
-            trip.startSimulation(km, min, max);
+            if (i.hasExtra("sim_scale")) {
+                trip.startSimulation(km, min, max, i.getFloatExtra("sim_scale", 1f));
+            } else {
+                trip.startSimulation(km, min, max);
+            }
             Toast.makeText(this, "Simulation started", Toast.LENGTH_SHORT).show();
             changed = true;
         }
@@ -304,16 +308,18 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
     private boolean shouldSuggestDown(float kmh, int gear) {
         switch (gear) {
-            case 2: return kmh <= 16f;
-            case 3: return kmh <= 30f;
-            case 4: return kmh <= 47f;
-            case 5: return kmh <= 70f;
+            case 2: return kmh <= 17f;
+            case 3: return kmh <= 31f;
+            case 4: return kmh <= 48f;
+            case 5: return kmh <= 71f;
             default: return false;
         }
     }
-    private int lastAnnouncedDownGear = -1;
+    private int lastUpTarget = -1;
+    private int lastDownTarget = -1;
     private int lastCurrentGear = -1;
     private float lastAlertSpeed = 0f;
+    private int speedTrend = 0; // +1 accelerating, -1 decelerating
     private void checkDriveAlerts() {
         if (trip == null) return;
         float speed = trip.displaySpeedKmh();
@@ -321,12 +327,19 @@ public final class MainActivity extends android.app.Activity implements HomeView
             ensureNavVoice();
             if (navVoice != null) navVoice.warmup();
         }
+        if (speed > lastAlertSpeed + 0.3f) {
+            speedTrend = 1;
+        } else if (speed < lastAlertSpeed - 0.3f) {
+            speedTrend = -1;
+        }
+        lastAlertSpeed = speed;
+
         int limit = Prefs.integer(this, Prefs.SPEED_LIMIT, 0);
         long now = System.currentTimeMillis();
-        if (limit > 0 && speed > limit + 1f) {
+        if (limit > 0 && speed > limit + 1f && speedTrend >= 0) {
             if (now - lastOverspeedVoiceMs > 8000) {
                 ensureNavVoice();
-                if (navVoice != null) navVoice.announce("Warning. Speed limit " + limit + " kilometers per hour. Slow down.", true);
+                if (navVoice != null) navVoice.announceQueued("Warning. Speed limit " + limit + " kilometers per hour. Slow down.");
                 lastOverspeedVoiceMs = now;
             }
         } else if (limit > 0 && speed < limit - 3f) {
@@ -346,31 +359,39 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (gear < 0) gear = gearForSpeed(speed);
         if (gear <= 0) {
             lastCurrentGear = 0;
-            lastAnnouncedGear = 0;
-            lastAnnouncedDownGear = 0;
+            lastUpTarget = -1;
+            lastDownTarget = -1;
             return;
         }
+        int prevGear = lastCurrentGear;
         lastCurrentGear = gear;
-        boolean accel = speed >= lastAlertSpeed - 0.3f;
-        boolean decel = speed <= lastAlertSpeed + 0.3f && speed < lastAlertSpeed;
-        lastAlertSpeed = speed;
-        if (accel && shouldSuggestUp(speed, gear)) {
-            if (gear != lastAnnouncedGear) {
-                ensureNavVoice();
-                if (navVoice != null) navVoice.announceQueued("Shift up to gear " + (gear + 1) + ".");
-                lastAnnouncedGear = gear;
-                lastAnnouncedDownGear = -1;
+
+        if (speedTrend >= 0) {
+            lastDownTarget = -1;
+            int target = -1;
+            if (shouldSuggestUp(speed, gear)) {
+                target = gear + 1;
+            } else if (prevGear > 0 && gear > prevGear && lastUpTarget != gear) {
+                target = gear;
             }
-        } else if (decel && shouldSuggestDown(speed, gear)) {
-            if (gear != lastAnnouncedDownGear) {
+            if (target >= 2 && target <= 5 && target != lastUpTarget) {
                 ensureNavVoice();
-                if (navVoice != null) navVoice.announceQueued("Shift down to gear " + (gear - 1) + ".");
-                lastAnnouncedDownGear = gear;
-                lastAnnouncedGear = -1;
+                if (navVoice != null) navVoice.announceQueued("Shift up to gear " + target + ".");
+                lastUpTarget = target;
             }
         } else {
-            if (gear != lastAnnouncedGear) lastAnnouncedGear = -1;
-            if (gear != lastAnnouncedDownGear) lastAnnouncedDownGear = -1;
+            lastUpTarget = -1;
+            int target = -1;
+            if (shouldSuggestDown(speed, gear)) {
+                target = gear - 1;
+            } else if (prevGear > gear && lastDownTarget != gear) {
+                target = gear;
+            }
+            if (target >= 1 && target <= 4 && target != lastDownTarget) {
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announceQueued("Shift down to gear " + target + ".");
+                lastDownTarget = target;
+            }
         }
     }
     private void ensureNavVoice() {

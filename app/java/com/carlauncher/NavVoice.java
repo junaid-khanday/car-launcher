@@ -107,6 +107,7 @@ final class NavVoice {
     /** Queues a short status announcement (e.g. gear change) without dropping it on the 3.5s nav throttle. */
     synchronized void announceQueued(String text) {
         if (text == null || text.trim().isEmpty()) return;
+        android.util.Log.d("CarVoice", "announceQueued: " + text);
         ensureTts();
         if (!ttsReady || tts == null) {
             pendingUrgentText = text;

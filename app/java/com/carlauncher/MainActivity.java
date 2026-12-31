@@ -2130,17 +2130,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 int pct = p + 15;
                 bVal.setText(pct + "%");
                 if (!fromUser) return;
-                float frac = pct / 100f;
-                android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
-                lp.screenBrightness = frac;
-                getWindow().setAttributes(lp);
-                if (pal.night) Prefs.setFlt(MainActivity.this, Prefs.NIGHT_BRIGHTNESS, frac);
-                try {
-                    if (android.provider.Settings.System.canWrite(MainActivity.this)) {
-                        android.provider.Settings.System.putInt(getContentResolver(),
-                                android.provider.Settings.System.SCREEN_BRIGHTNESS, Math.round(frac * 255f));
-                    }
-                } catch (Throwable ignored) {}
+                applyControlBrightness(pct / 100f, pal.night);
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar s) {}
             @Override public void onStopTrackingTouch(android.widget.SeekBar s) {}
@@ -2260,6 +2250,45 @@ public final class MainActivity extends android.app.Activity implements HomeView
         notifPanel = null;
         notifListWrap = null;
         notifClearBtn = null;
+    }
+
+    private View dimOverlay;
+    private void applyControlBrightness(float frac, boolean isNight) {
+        float clamped = Math.max(0.15f, Math.min(1f, frac));
+        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = clamped;
+        getWindow().setAttributes(lp);
+        if (isNight) Prefs.setFlt(this, Prefs.NIGHT_BRIGHTNESS, clamped);
+        boolean wroteSystem = false;
+        try {
+            if (android.provider.Settings.System.canWrite(this)) {
+                android.provider.Settings.System.putInt(getContentResolver(),
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                android.provider.Settings.System.putInt(getContentResolver(),
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS, Math.round(clamped * 255f));
+                wroteSystem = true;
+            }
+        } catch (Throwable ignored) {}
+        // Visual software-dimmer fallback when hardware/system write isn't permitted (or on emulators)
+        if (root != null) {
+            if (!wroteSystem && clamped < 0.99f) {
+                if (dimOverlay == null) {
+                    dimOverlay = new View(this);
+                    dimOverlay.setClickable(false);
+                    dimOverlay.setFocusable(false);
+                    root.addView(dimOverlay, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                }
+                int alpha = Math.round((1f - clamped) * 0.72f * 255f);
+                dimOverlay.setBackgroundColor(android.graphics.Color.argb(alpha, 0, 0, 0));
+                dimOverlay.setVisibility(View.VISIBLE);
+                dimOverlay.bringToFront();
+                if (notifPanel != null) notifPanel.bringToFront();
+            } else if (dimOverlay != null) {
+                dimOverlay.setVisibility(View.GONE);
+            }
+        }
     }
 
     private android.widget.LinearLayout.LayoutParams ccBtnLp() {

@@ -50,24 +50,32 @@ final class AppUpdater {
 
     private static String manifestUrl(Context c) {
         String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim().replaceAll("/+$", "");
-        if (!custom.isEmpty()) return custom + "/app/AndroidManifest.xml";
+        String q = "?t=" + System.currentTimeMillis();
+        if (!custom.isEmpty()) return custom + "/app/AndroidManifest.xml" + q;
         String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
-        return tok.isEmpty() ? DEFAULT_BASE + "/app/AndroidManifest.xml" : API_BASE + "/app/AndroidManifest.xml?ref=master";
+        return tok.isEmpty()
+                ? DEFAULT_BASE + "/app/AndroidManifest.xml" + q
+                : API_BASE + "/app/AndroidManifest.xml?ref=master&t=" + System.currentTimeMillis();
     }
 
     private static String apkUrl(Context c) {
         String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim().replaceAll("/+$", "");
-        if (!custom.isEmpty()) return custom + "/car-launcher.apk";
+        String q = "?t=" + System.currentTimeMillis();
+        if (!custom.isEmpty()) return custom + "/car-launcher.apk" + q;
         String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
-        return tok.isEmpty() ? DEFAULT_BASE + "/car-launcher.apk" : API_BASE + "/car-launcher.apk?ref=master";
+        return tok.isEmpty()
+                ? DEFAULT_BASE + "/car-launcher.apk" + q
+                : API_BASE + "/car-launcher.apk?ref=master&t=" + System.currentTimeMillis();
     }
 
     private static HttpURLConnection openConn(Context c, String url, boolean rawGithub) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
+        conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", "CarLauncherLite");
+        conn.setRequestProperty("Cache-Control", "no-cache");
         String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim();
         String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
         if (custom.isEmpty() && !tok.isEmpty()) {

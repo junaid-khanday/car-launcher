@@ -74,6 +74,8 @@ final class Prefs {
     static final String DRIVE_SERVICE = "drive_service";
     static final String GPS_CLOCK = "gps_clock";
     static final String FLOAT_BACK = "float_back";
+    static final String UPDATE_URL = "update_url";
+    static final String UPDATE_TOKEN = "update_token";
     static final String SETUP_DONE = "setup_done";
     static final String SETUP_SEEN = "setup_seen";
     static final String CRASH = "crash";

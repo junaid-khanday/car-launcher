@@ -13,6 +13,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
@@ -26,13 +28,13 @@ import java.util.regex.Pattern;
 
 /**
  * Lightweight in-app updater (on-demand only, zero background polling or idle RAM).
- * Checks GitHub master manifest versionCode and installs car-launcher.apk via PackageInstaller.
+ * Supports public GitHub master, private GitHub repos (via optional token), or a local PC Wi-Fi URL.
  */
 final class AppUpdater {
-    private static final String MANIFEST_URL =
-            "https://raw.githubusercontent.com/junaid-khanday/car-launcher/master/app/AndroidManifest.xml";
-    private static final String APK_URL =
-            "https://raw.githubusercontent.com/junaid-khanday/car-launcher/master/car-launcher.apk";
+    private static final String DEFAULT_BASE =
+            "https://raw.githubusercontent.com/junaid-khanday/car-launcher/master";
+    private static final String API_BASE =
+            "https://api.github.com/repos/junaid-khanday/car-launcher/contents";
     private static final String ACTION_INSTALL = "com.carlauncher.UPDATE_INSTALL_STATUS";
 
     private AppUpdater() {}
@@ -46,6 +48,35 @@ final class AppUpdater {
         }
     }
 
+    private static String manifestUrl(Context c) {
+        String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim().replaceAll("/+$", "");
+        if (!custom.isEmpty()) return custom + "/app/AndroidManifest.xml";
+        String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
+        return tok.isEmpty() ? DEFAULT_BASE + "/app/AndroidManifest.xml" : API_BASE + "/app/AndroidManifest.xml?ref=master";
+    }
+
+    private static String apkUrl(Context c) {
+        String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim().replaceAll("/+$", "");
+        if (!custom.isEmpty()) return custom + "/car-launcher.apk";
+        String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
+        return tok.isEmpty() ? DEFAULT_BASE + "/car-launcher.apk" : API_BASE + "/car-launcher.apk?ref=master";
+    }
+
+    private static HttpURLConnection openConn(Context c, String url, boolean rawGithub) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "CarLauncherLite");
+        String custom = Prefs.str(c, Prefs.UPDATE_URL, "").trim();
+        String tok = Prefs.str(c, Prefs.UPDATE_TOKEN, "").trim();
+        if (custom.isEmpty() && !tok.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + tok);
+            if (rawGithub) conn.setRequestProperty("Accept", "application/vnd.github.raw");
+        }
+        return conn;
+    }
+
     static void checkAndPrompt(final Activity act) {
         if (!Prefs.internetAvailable(act)) {
             Toast.makeText(act, "Offline build — internet disabled", Toast.LENGTH_SHORT).show();
@@ -54,13 +85,13 @@ final class AppUpdater {
         final Handler ui = new Handler(Looper.getMainLooper());
         final AlertDialog prog = new AlertDialog.Builder(act)
                 .setTitle("Software update")
-                .setMessage("Checking GitHub for updates...")
+                .setMessage("Checking for updates...")
                 .setCancelable(true)
                 .show();
 
         Thread t = new Thread(() -> {
             try {
-                String xml = fetchText(MANIFEST_URL);
+                String xml = fetchText(act, manifestUrl(act));
                 int remoteCode = parseIntAttr(xml, "android:versionCode", -1);
                 String remoteName = parseStrAttr(xml, "android:versionName", "?");
                 PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
@@ -71,7 +102,7 @@ final class AppUpdater {
                     if (act.isFinishing() || !prog.isShowing()) return;
                     prog.dismiss();
                     if (remoteCode <= 0) {
-                        Toast.makeText(act, "Could not read update info", Toast.LENGTH_SHORT).show();
+                        showSetupPrompt(act, "Could not read update manifest.");
                         return;
                     }
                     boolean newer = remoteCode > localCode;
@@ -83,6 +114,7 @@ final class AppUpdater {
                             .setTitle(title)
                             .setMessage(msg)
                             .setPositiveButton(newer ? "Update now" : "Reinstall", (d, w) -> downloadAndInstall(act))
+                            .setNeutralButton("Update source", (d, w) -> showSourceDialog(act))
                             .setNegativeButton(newer ? "Later" : "OK", null)
                             .show();
                 });
@@ -91,12 +123,52 @@ final class AppUpdater {
                     if (prog.isShowing()) prog.dismiss();
                     String msg = e.getMessage();
                     if (msg == null || msg.trim().isEmpty()) msg = e.getClass().getSimpleName();
-                    Toast.makeText(act, "Update check failed: " + msg, Toast.LENGTH_LONG).show();
+                    showSetupPrompt(act, "Update check failed: " + msg);
                 });
             }
         }, "carlauncher-update-check");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static void showSetupPrompt(final Activity act, String msg) {
+        if (act.isFinishing()) return;
+        new AlertDialog.Builder(act)
+                .setTitle("Software update")
+                .setMessage(msg + "\n\nIf your GitHub repo is private, tap 'Update source' to set a GitHub Token or your PC's Wi-Fi URL (run tools\\serve-update.ps1).")
+                .setPositiveButton("Update source", (d, w) -> showSourceDialog(act))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private static void showSourceDialog(final Activity act) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * act.getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+
+        final EditText urlEt = new EditText(act);
+        urlEt.setHint("PC Wi-Fi URL (e.g. http://192.168.1.5:8765) or blank for GitHub");
+        urlEt.setSingleLine(true);
+        urlEt.setText(Prefs.str(act, Prefs.UPDATE_URL, ""));
+        box.addView(urlEt);
+
+        final EditText tokEt = new EditText(act);
+        tokEt.setHint("GitHub token (optional, for private repo)");
+        tokEt.setSingleLine(true);
+        tokEt.setText(Prefs.str(act, Prefs.UPDATE_TOKEN, ""));
+        box.addView(tokEt);
+
+        new AlertDialog.Builder(act)
+                .setTitle("Update source")
+                .setView(box)
+                .setPositiveButton("Save & Check", (d, w) -> {
+                    Prefs.setStr(act, Prefs.UPDATE_URL, urlEt.getText().toString().trim());
+                    Prefs.setStr(act, Prefs.UPDATE_TOKEN, tokEt.getText().toString().trim());
+                    checkAndPrompt(act);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private static void downloadAndInstall(final Activity act) {
@@ -119,10 +191,9 @@ final class AppUpdater {
             HttpURLConnection conn = null;
             PackageInstaller.Session session = null;
             try {
-                conn = (HttpURLConnection) new URL(APK_URL).openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
-                conn.setInstanceFollowRedirects(true);
+                conn = openConn(act, apkUrl(act), true);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
                 int total = conn.getContentLength();
 
                 PackageInstaller pi = act.getPackageManager().getPackageInstaller();
@@ -172,14 +243,12 @@ final class AppUpdater {
         t.start();
     }
 
-    private static String fetchText(String url) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(10000);
-        conn.setRequestProperty("User-Agent", "CarLauncherLite");
+    private static String fetchText(Context c, String url) throws Exception {
+        HttpURLConnection conn = openConn(c, url, true);
         try {
             int code = conn.getResponseCode();
             if (code == 404) throw new Exception("HTTP 404 (repo is private or file missing)");
+            if (code == 401 || code == 403) throw new Exception("HTTP " + code + " (invalid or missing GitHub token)");
             if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
             try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"))) {
                 StringBuilder sb = new StringBuilder();

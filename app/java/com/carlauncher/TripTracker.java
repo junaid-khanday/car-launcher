@@ -130,10 +130,11 @@ final class TripTracker implements LocationListener {
         if (obdFresh() && obdInstMileage > 0f && speedKmh > 1f) return obdInstMileage;
         float base = baseMileage();
         if (base <= 0f || speedKmh <= 1f) return 0f;
-        float factor = speedKmh < 15f ? 0.65f
-                : (speedKmh < 30f ? 0.85f
-                : (speedKmh < 55f ? 1.10f
-                : (speedKmh <= 80f ? 1.25f : 0.95f)));
+        float factor = speedKmh < 15f ? 0.60f
+                : (speedKmh < 30f ? 0.78f
+                : (speedKmh < 50f ? 0.92f
+                : (speedKmh < 65f ? 1.10f
+                : (speedKmh <= 85f ? 1.25f : 0.95f))));
         return base * factor;
     }
 
@@ -155,7 +156,7 @@ final class TripTracker implements LocationListener {
         float eff = inst > 0f ? inst : base;
         float km = distMeters / 1000f;
         float avg = avgMileageKmpl();
-        liveAvgMileage = (avg * 25f + eff * km) / (25f + km);
+        liveAvgMileage = (avg * 2.5f + eff * km) / (2.5f + km);
         float fuel = Prefs.flt(appCtx, Prefs.CAR_FUEL_L, 0f);
         if (fuel <= 0f) return;
         float used = km / eff;
@@ -344,6 +345,9 @@ final class TripTracker implements LocationListener {
         startSimulation(totalKm, minKmh, maxKmh, autoScale);
     }
     void startSimulation(float totalKm, float minKmh, float maxKmh, float timeScale) {
+        startSimulation(totalKm, minKmh, maxKmh, timeScale, false);
+    }
+    void startSimulation(float totalKm, float minKmh, float maxKmh, float timeScale, final boolean holdMax) {
         stopSimulation();
         simRemainingKm = Math.max(0f, totalKm);
         simMinKmh = Math.max(1f, minKmh);
@@ -365,7 +369,10 @@ final class TripTracker implements LocationListener {
                 float step = speed < 12f ? 3.0f : (speed < 25f ? 3.5f : (speed < 42f ? 4.0f : (speed < 65f ? 4.5f : 5.0f)));
                 if (accel[0]) {
                     simPhase += step;
-                    if (simPhase >= simMaxKmh) { simPhase = simMaxKmh; accel[0] = false; }
+                    if (simPhase >= simMaxKmh) {
+                        simPhase = simMaxKmh;
+                        if (!holdMax) accel[0] = false;
+                    }
                 } else {
                     simPhase -= step;
                     if (simPhase <= simMinKmh) { simPhase = simMinKmh; accel[0] = true; }

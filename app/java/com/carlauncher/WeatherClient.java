@@ -30,7 +30,7 @@ final class WeatherClient {
 
     interface Callback { void onWeather(Info info); }
 
-    private static final long CACHE_MS = 45L * 60 * 1000;
+    private static final long CACHE_MS = 10L * 60 * 1000;
     private final Context c;
     private final Callback cb;
     private final Handler main = new Handler(Looper.getMainLooper());

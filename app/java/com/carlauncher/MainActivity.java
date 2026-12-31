@@ -292,8 +292,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
             float km = i.getFloatExtra("start_sim_km", 0f);
             float min = i.getFloatExtra("sim_min_kmh", 40f);
             float max = i.getFloatExtra("sim_max_kmh", 80f);
-            if (i.hasExtra("sim_scale")) {
-                trip.startSimulation(km, min, max, i.getFloatExtra("sim_scale", 1f));
+            boolean holdMax = i.getBooleanExtra("sim_hold_max", false);
+            if (i.hasExtra("sim_scale") || holdMax) {
+                float scale = i.hasExtra("sim_scale") ? i.getFloatExtra("sim_scale", 1f) : 15f;
+                trip.startSimulation(km, min, max, scale, holdMax);
             } else {
                 trip.startSimulation(km, min, max);
             }

@@ -294,8 +294,11 @@ final class HomeView extends View {
     }
 
     private void maybeFetchWeather(boolean force) {
-        if (weather == null || !Prefs.weatherEnabled(c) || !trip.hasCoords()) return;
-        weather.refresh(trip.latitude(), trip.longitude(), force);
+        if (weather == null || !Prefs.weatherEnabled(c)) return;
+        double lat = trip.hasCoords() ? trip.latitude() : Prefs.flt(c, Prefs.WX_LAT, 0f);
+        double lon = trip.hasCoords() ? trip.longitude() : Prefs.flt(c, Prefs.WX_LON, 0f);
+        if (Math.abs(lat) < 0.001 && Math.abs(lon) < 0.001) return;
+        weather.refresh(lat, lon, force);
     }
 
     private void updateDayNight() {
@@ -1533,9 +1536,8 @@ final class HomeView extends View {
                 actions.openSettingsSection("Display & look");
                 break;
             case HIT_AQI_WX: {
-                // left side = AQI, right side = weather
-                if (x < wxCardRect.centerX()) actions.openAqiPage();
-                else actions.openWeatherPage();
+                maybeFetchWeather(true);
+                Toast.makeText(c, "Refreshing live AQI & weather", Toast.LENGTH_SHORT).show();
                 break;
             }
             case HIT_UTIL_TOP:
@@ -1656,7 +1658,6 @@ final class HomeView extends View {
                 if (drawerApps != null && idx < drawerApps.size()) {
                     Apps.AppItem a = drawerApps.get(idx);
                     Apps.Resolved r = Apps.fromComponent(c, a.pkg, a.activity);
-                    closeDrawer();
                     if (r != null) actions.launch(r.intent);
                 }
                 return;

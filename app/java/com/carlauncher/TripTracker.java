@@ -250,11 +250,12 @@ final class TripTracker implements LocationListener {
     void startSimulation(float totalKm, float minKmh, float maxKmh, float timeScale) {
         stopSimulation();
         simRemainingKm = Math.max(0f, totalKm);
-        simMinKmh = Math.max(5f, minKmh);
+        simMinKmh = Math.max(1f, minKmh);
         simMaxKmh = Math.max(simMinKmh, maxKmh);
-        simPhase = 0f;
+        simPhase = simMinKmh; // start cleanly from low speed (e.g. 1 km/h) and ramp realistically
         simRunning = true;
         final float scale = Math.max(1f, timeScale);
+        final boolean[] accel = {true};
         simRunnable = new Runnable() {
             @Override public void run() {
                 if (!simRunning) return;
@@ -263,9 +264,16 @@ final class TripTracker implements LocationListener {
                 if (mileage <= 0f) { CarPresets.Preset p = CarPresets.get(Prefs.str(appCtx, Prefs.CAR_MODEL, "swift")); mileage = p.mileageKmpl; }
                 float fuel = Prefs.flt(appCtx, Prefs.CAR_FUEL_L, 0f);
                 if (fuel <= 0.01f || mileage <= 0f) { stopSimulation(); return; }
-                simPhase += 0.18f;
-                float wave = (float) (Math.sin(simPhase) * 0.5f + 0.5f);
-                float speed = simMinKmh + (simMaxKmh - simMinKmh) * wave;
+                float speed = simPhase;
+                // Realistic Swift 5-speed acceleration/deceleration curve per gear
+                float step = speed < 12f ? 3.0f : (speed < 25f ? 3.5f : (speed < 42f ? 4.0f : (speed < 65f ? 4.5f : 5.0f)));
+                if (accel[0]) {
+                    simPhase += step;
+                    if (simPhase >= simMaxKmh) { simPhase = simMaxKmh; accel[0] = false; }
+                } else {
+                    simPhase -= step;
+                    if (simPhase <= simMinKmh) { simPhase = simMinKmh; accel[0] = true; }
+                }
                 float dtMinReal = 1f / 60f;
                 float simMinutes = dtMinReal * scale;
                 float km = speed * (simMinutes / 60f);
@@ -275,7 +283,7 @@ final class TripTracker implements LocationListener {
                 if (km <= 0.0001f) { stopSimulation(); return; }
                 float actualMinutes = (km / speed) * 60f;
                 addDrive(km, actualMinutes, speed);
-                bearingDeg = 90f + (float) Math.sin(simPhase * 0.35f) * 25f;
+                bearingDeg = 90f + (float) Math.sin(speed * 0.08f) * 20f;
                 simRemainingKm -= km;
                 simHandler.postDelayed(this, 1000);
             }

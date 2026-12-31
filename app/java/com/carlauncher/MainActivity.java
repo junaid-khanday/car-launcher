@@ -1126,10 +1126,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 else dest = dest.substring(4);
             }
             if (hasLoc) {
-                return "https://www.google.com/maps/dir/?api=1&origin=" + android.net.Uri.encode(ll)
+                return "https://www.google.com/maps/dir/?api=1&origin=My+Location"
                         + "&destination=" + android.net.Uri.encode(dest) + "&force=pwa";
             }
-            return "https://www.google.com/maps/dir/?api=1&destination="
+            return "https://www.google.com/maps/dir/?api=1&origin=My+Location&destination="
                     + android.net.Uri.encode(dest) + "&force=pwa";
         }
         if (hasLoc) {
@@ -1483,6 +1483,15 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "var sm=tx2.match(/^(?:(?:\\d+\\s*(?:d|day|days))\\s*)?(?:(?:\\d+\\s*(?:h|hr|hrs|hour|hours))\\s*)?(?:\\d+\\s*min)\\b.*/i);"
                 + "if(!sm)sm=tx2.match(/^(?:\\d+\\s*(?:h|hr|hrs|hour|hours))(?:\\s*\\d+\\s*min)?\\b.*/i);"
                 + "if(sm){summary=sm[0].split(/\\b(?:Start|Details|Steps|Preview|Arrive)\\b/)[0].trim().slice(0,140);}}"
+                + "var oi=document.querySelector('input[aria-label*=\"starting point\" i],input[placeholder*=\"starting point\" i]');"
+                + "if(oi&&!oi.value&&!oi.dataset.clOriginSet&&document.activeElement!==oi){"
+                + "oi.dataset.clOriginSet='1';"
+                + "var pick=function(){var opts=document.querySelectorAll('[role=\"option\"],button,li,div');"
+                + "for(var k=0;k<opts.length;k++){if(opts[k].children.length>3)continue;"
+                + "var ot=(opts[k].textContent||'').trim().toLowerCase();"
+                + "if(ot==='your location'||ot==='my location'||ot==='current location'){try{opts[k].click();return true;}catch(e){}}}"
+                + "return false;};"
+                + "if(!pick()){try{oi.focus();}catch(e){}setTimeout(pick,250);}}"
                 + "var navKey=(location.pathname.indexOf('/maps/dir/')>=0)?((dest||'route')+'|'+(summary||location.pathname)):'';"
                 + "if(navKey&&navKey!==window.__clNavKey){window.__clNavKey=navKey;"
                 + "carTap.onRoute(summary,dest,location.href);}"

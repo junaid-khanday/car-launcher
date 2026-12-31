@@ -2089,6 +2089,101 @@ public final class MainActivity extends android.app.Activity implements HomeView
         clockTv.setPadding(0, 0, 0, (int) dp(8));
         overlay.addView(clockTv);
 
+        // iPhone Control Center quick card: Brightness slider + essential car toggles
+        android.widget.LinearLayout ccCard = new android.widget.LinearLayout(this);
+        ccCard.setOrientation(android.widget.LinearLayout.VERTICAL);
+        ccCard.setPadding((int) dp(14), (int) dp(10), (int) dp(14), (int) dp(10));
+        GradientDrawable ccBg = new GradientDrawable();
+        ccBg.setColor(night ? 0xD8242426 : 0xF2FFFFFF);
+        ccBg.setCornerRadius(dp(20));
+        ccCard.setBackground(ccBg);
+
+        // Brightness row (Sun icon + iOS slider + %)
+        android.widget.LinearLayout bRow = new android.widget.LinearLayout(this);
+        bRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        bRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView sunTv = new TextView(this);
+        sunTv.setText("\u2600");
+        sunTv.setTextSize(16);
+        sunTv.setTextColor(pal.accent);
+        sunTv.setPadding(0, 0, (int) dp(10), 0);
+        bRow.addView(sunTv);
+
+        android.widget.SeekBar bSeek = new android.widget.SeekBar(this);
+        bSeek.setMax(85); // 15% .. 100%
+        float curBr = getWindow().getAttributes().screenBrightness;
+        if (curBr <= 0f) {
+            try {
+                curBr = android.provider.Settings.System.getInt(getContentResolver(),
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f;
+            } catch (Throwable ignored) { curBr = 0.8f; }
+        }
+        int initPct = Math.max(15, Math.min(100, Math.round(curBr * 100f)));
+        bSeek.setProgress(initPct - 15);
+        final TextView bVal = new TextView(this);
+        bVal.setText(initPct + "%");
+        bVal.setTextSize(12);
+        bVal.setTextColor(pal.sub);
+        bVal.setPadding((int) dp(8), 0, 0, 0);
+        bSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar s, int p, boolean fromUser) {
+                int pct = p + 15;
+                bVal.setText(pct + "%");
+                if (!fromUser) return;
+                float frac = pct / 100f;
+                android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.screenBrightness = frac;
+                getWindow().setAttributes(lp);
+                if (pal.night) Prefs.setFlt(MainActivity.this, Prefs.NIGHT_BRIGHTNESS, frac);
+                try {
+                    if (android.provider.Settings.System.canWrite(MainActivity.this)) {
+                        android.provider.Settings.System.putInt(getContentResolver(),
+                                android.provider.Settings.System.SCREEN_BRIGHTNESS, Math.round(frac * 255f));
+                    }
+                } catch (Throwable ignored) {}
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar s) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar s) {}
+        });
+        bRow.addView(bSeek, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bRow.addView(bVal);
+        ccCard.addView(bRow);
+
+        // Quick-control pills: Wi-Fi, Bluetooth, Theme, Mute, Car Settings
+        android.widget.LinearLayout qRow = new android.widget.LinearLayout(this);
+        qRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        qRow.setPadding(0, (int) dp(8), 0, 0);
+        qRow.addView(ccQuickBtn(night, pal, "Wi-Fi", false, v -> {
+            closeNotificationPanel();
+            try { startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Throwable ignored) {}
+        }), ccBtnLp());
+        qRow.addView(ccQuickBtn(night, pal, "Bluetooth", false, v -> {
+            closeNotificationPanel();
+            try { startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Throwable ignored) {}
+        }), ccBtnLp());
+        qRow.addView(ccQuickBtn(night, pal, night ? "Dark" : "Light", night, v -> {
+            Prefs.setStr(this, Prefs.THEME, night ? "day" : "night");
+            if (view != null) view.onResume();
+            closeNotificationPanel();
+            openNotificationPanel();
+        }), ccBtnLp());
+        qRow.addView(ccQuickBtn(night, pal, isMuted() ? "Muted" : "Sound", isMuted(), v -> {
+            toggleMute();
+            if (view != null) view.invalidate();
+            closeNotificationPanel();
+            openNotificationPanel();
+        }), ccBtnLp());
+        qRow.addView(ccQuickBtn(night, pal, "Settings", false, v -> {
+            closeNotificationPanel();
+            openSettings();
+        }), ccBtnLp());
+        ccCard.addView(qRow);
+
+        android.widget.LinearLayout.LayoutParams ccLp = new android.widget.LinearLayout.LayoutParams(
+                (int) Math.min(dp(640), root.getWidth() - dp(36)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        ccLp.bottomMargin = (int) dp(10);
+        overlay.addView(ccCard, ccLp);
+
         // "Notification Center" + Clear pill row
         android.widget.LinearLayout bar = new android.widget.LinearLayout(this);
         bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
@@ -2165,6 +2260,30 @@ public final class MainActivity extends android.app.Activity implements HomeView
         notifPanel = null;
         notifListWrap = null;
         notifClearBtn = null;
+    }
+
+    private android.widget.LinearLayout.LayoutParams ccBtnLp() {
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = (int) dp(4);
+        lp.rightMargin = (int) dp(4);
+        return lp;
+    }
+
+    private TextView ccQuickBtn(boolean night, ThemePalette pal, String label, boolean active, View.OnClickListener click) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(12);
+        tv.setTextColor(active ? 0xFFFFFFFF : pal.fg);
+        tv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding((int) dp(4), (int) dp(9), (int) dp(4), (int) dp(9));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? pal.accent : (night ? 0xFF3A3A3C : 0xFFE5E5EA));
+        bg.setCornerRadius(dp(14));
+        tv.setBackground(bg);
+        tv.setOnClickListener(click);
+        return tv;
     }
 
     private void renderNotificationList() {

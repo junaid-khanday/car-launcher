@@ -63,6 +63,7 @@ final class HomeView extends View {
         void openWeatherPage();
         void openSettingsSection(String section);
         void beginPickGeo(String prefKey, String label);
+        void openNotificationPanel();
     }
 
     private static final int HIT_GAUGE = 1,
@@ -1469,6 +1470,13 @@ final class HomeView extends View {
                         pressed = -1;
                         invalidate();
                     }
+                } else if (!drawerOpen && !carPickerOpen && downY < dp(80) && (y - downY) > dp(34)
+                        && Math.abs(x - touchX) < dp(60)) {
+                    scrolling = true;
+                    handler.removeCallbacks(longPress);
+                    pressed = -1;
+                    actions.openNotificationPanel();
+                    invalidate();
                 } else if (Math.abs(x - touchX) > dp(14) || Math.abs(y - downY) > dp(14)) {
                     handler.removeCallbacks(longPress);
                     pressed = -1;

@@ -80,6 +80,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (view != null) view.invalidate();
         }
     };
+    private final android.content.BroadcastReceiver notifUpdateReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context ctx, Intent intent) {
+            if (notifPanel != null) renderNotificationList();
+        }
+    };
     private final Runnable driveAlertTick = new Runnable() {
         @Override public void run() {
             checkDriveAlerts();
@@ -178,8 +183,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(obdUpdateReceiver, new android.content.IntentFilter("com.carlauncher.OBD_UPDATE"), RECEIVER_NOT_EXPORTED);
+                registerReceiver(notifUpdateReceiver, new android.content.IntentFilter(MediaListenerService.ACTION_NOTIF_UPDATE), RECEIVER_NOT_EXPORTED);
             } else {
                 registerReceiver(obdUpdateReceiver, new android.content.IntentFilter("com.carlauncher.OBD_UPDATE"));
+                registerReceiver(notifUpdateReceiver, new android.content.IntentFilter(MediaListenerService.ACTION_NOTIF_UPDATE));
             }
         } catch (Throwable ignored) {}
         if (media != null) media.refresh();
@@ -208,6 +215,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @Override protected void onPause() {
         FloatingBackService.notifyActivity(false);
         try { unregisterReceiver(obdUpdateReceiver); } catch (Throwable ignored) {}
+        try { unregisterReceiver(notifUpdateReceiver); } catch (Throwable ignored) {}
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.removeCallbacks(driveAlertTick);
         // Keep videoWeb playing across Camera, Navigation, Settings, etc. until user pauses or closes it.
@@ -1666,6 +1674,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public void goBack() {
+        if (notifPanel != null) { closeNotificationPanel(); return; }
         if (mapFullscreen && mapOpen) { toggleMapFullscreen(); return; }
         if (videoOpen) {
             moveVideoToBgOverlay(false);
@@ -1980,6 +1989,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private View updateBanner;
     private boolean updateBannerDismissed;
     private void showUpdateBanner(String versionName) {
+        MediaListenerService.postLocal("carlauncher_update", "CarLauncher",
+                "Update v" + versionName + " available",
+                "Tap to download and install the latest version.",
+                () -> AppUpdater.checkAndPrompt(MainActivity.this));
+        if (notifPanel != null) renderNotificationList();
         if (root == null || updateBannerDismissed) return;
         if (updateBanner != null) {
             try { root.removeView(updateBanner); } catch (Throwable ignored) {}
@@ -2020,5 +2034,279 @@ public final class MainActivity extends android.app.Activity implements HomeView
         updateBanner = pill;
         root.addView(pill, lp);
         pill.bringToFront();
+    }
+
+    // ---- iPhone-style Notification Center ----
+    private View notifPanel;
+    private android.widget.LinearLayout notifListWrap;
+    private TextView notifClearBtn;
+
+    @Override public void openNotificationPanel() {
+        if (root == null) return;
+        if (notifPanel != null) {
+            renderNotificationList();
+            notifPanel.bringToFront();
+            return;
+        }
+        ThemePalette pal = ThemePalette.of(this);
+        boolean night = pal.night;
+        int backdropColor = night ? 0xEB0B0B0E : 0xEBEFEFF4;
+
+        android.widget.LinearLayout overlay = new android.widget.LinearLayout(this);
+        overlay.setOrientation(android.widget.LinearLayout.VERTICAL);
+        overlay.setBackgroundColor(backdropColor);
+        overlay.setClickable(true);
+        overlay.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pad = (int) dp(18);
+        overlay.setPadding(pad, (int) dp(14), pad, (int) dp(12));
+
+        // Swipe up anywhere on backdrop or grabber to close
+        final float[] swipeY = {0f};
+        overlay.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) swipeY[0] = ev.getY();
+            else if (ev.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                if (swipeY[0] - ev.getY() > dp(36)) { closeNotificationPanel(); return true; }
+            }
+            return false;
+        });
+
+        // iPhone Lock/Notification Center header: Date + Large Clock
+        java.util.Date now = new java.util.Date();
+        TextView dateTv = new TextView(this);
+        dateTv.setText(new java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale.getDefault()).format(now));
+        dateTv.setTextSize(15);
+        dateTv.setTextColor(pal.sub);
+        dateTv.setGravity(Gravity.CENTER);
+        overlay.addView(dateTv);
+
+        TextView clockTv = new TextView(this);
+        boolean h24 = android.text.format.DateFormat.is24HourFormat(this);
+        clockTv.setText(new java.text.SimpleDateFormat(h24 ? "HH:mm" : "h:mm", java.util.Locale.getDefault()).format(now));
+        clockTv.setTextSize(50);
+        clockTv.setTextColor(pal.fg);
+        clockTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        clockTv.setGravity(Gravity.CENTER);
+        clockTv.setPadding(0, 0, 0, (int) dp(8));
+        overlay.addView(clockTv);
+
+        // "Notification Center" + Clear pill row
+        android.widget.LinearLayout bar = new android.widget.LinearLayout(this);
+        bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding((int) dp(4), 0, (int) dp(4), (int) dp(8));
+        TextView titleTv = new TextView(this);
+        titleTv.setText("Notification Center");
+        titleTv.setTextSize(17);
+        titleTv.setTextColor(pal.fg);
+        titleTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        bar.addView(titleTv, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        notifClearBtn = new TextView(this);
+        notifClearBtn.setText("Clear");
+        notifClearBtn.setTextSize(13);
+        notifClearBtn.setTextColor(pal.fg);
+        notifClearBtn.setPadding((int) dp(14), (int) dp(5), (int) dp(14), (int) dp(5));
+        GradientDrawable clrBg = new GradientDrawable();
+        clrBg.setColor(night ? 0xCC2C2C2E : 0xCCD8D8DF);
+        clrBg.setCornerRadius(dp(14));
+        notifClearBtn.setBackground(clrBg);
+        notifClearBtn.setOnClickListener(v -> {
+            MediaListenerService.dismissAll();
+            renderNotificationList();
+        });
+        bar.addView(notifClearBtn);
+
+        TextView closeX = new TextView(this);
+        closeX.setText("\u00D7");
+        closeX.setTextSize(18);
+        closeX.setTextColor(pal.sub);
+        closeX.setPadding((int) dp(12), (int) dp(2), (int) dp(6), (int) dp(2));
+        closeX.setOnClickListener(v -> closeNotificationPanel());
+        bar.addView(closeX);
+
+        android.widget.LinearLayout.LayoutParams barLp = new android.widget.LinearLayout.LayoutParams(
+                (int) Math.min(dp(640), root.getWidth() - dp(36)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        overlay.addView(bar, barLp);
+
+        // Scrollable stack of iPhone notification cards
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        notifListWrap = new android.widget.LinearLayout(this);
+        notifListWrap.setOrientation(android.widget.LinearLayout.VERTICAL);
+        notifListWrap.setOnClickListener(v -> closeNotificationPanel());
+        sv.addView(notifListWrap, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        android.widget.LinearLayout.LayoutParams svLp = new android.widget.LinearLayout.LayoutParams(
+                (int) Math.min(dp(640), root.getWidth() - dp(36)), 0, 1f);
+        overlay.addView(sv, svLp);
+
+        // Bottom iPhone home-indicator grabber pill
+        View grabber = new View(this);
+        GradientDrawable gbg = new GradientDrawable();
+        gbg.setColor(night ? 0x88FFFFFF : 0x66000000);
+        gbg.setCornerRadius(dp(3));
+        grabber.setBackground(gbg);
+        grabber.setOnClickListener(v -> closeNotificationPanel());
+        android.widget.LinearLayout.LayoutParams glp = new android.widget.LinearLayout.LayoutParams(
+                (int) dp(130), (int) dp(5));
+        glp.topMargin = (int) dp(10);
+        overlay.addView(grabber, glp);
+
+        notifPanel = overlay;
+        root.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        renderNotificationList();
+    }
+
+    private void closeNotificationPanel() {
+        if (notifPanel == null) return;
+        try { root.removeView(notifPanel); } catch (Throwable ignored) {}
+        notifPanel = null;
+        notifListWrap = null;
+        notifClearBtn = null;
+    }
+
+    private void renderNotificationList() {
+        if (notifListWrap == null) return;
+        notifListWrap.removeAllViews();
+        ThemePalette pal = ThemePalette.of(this);
+        boolean night = pal.night;
+        int cardColor = night ? 0xD8242426 : 0xF2FFFFFF;
+
+        if (!MediaHub.hasPermission(this)) {
+            notifListWrap.addView(buildIosNotifCard(cardColor, pal, null, "CarLauncher", "now",
+                    "Allow Notification Access",
+                    "Tap here to show phone & app notifications in Notification Center.",
+                    false, () -> {
+                        closeNotificationPanel();
+                        try { startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")); }
+                        catch (Throwable ignored) {}
+                    }, null));
+        }
+
+        java.util.List<MediaListenerService.NotifItem> items = MediaListenerService.active(this);
+        if (notifClearBtn != null) notifClearBtn.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
+
+        if (items.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No notifications");
+            empty.setTextSize(15);
+            empty.setTextColor(pal.sub);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, (int) dp(36), 0, (int) dp(36));
+            empty.setOnClickListener(v -> closeNotificationPanel());
+            notifListWrap.addView(empty);
+            return;
+        }
+
+        for (final MediaListenerService.NotifItem it : items) {
+            String ago = formatAgo(it.whenMs);
+            Runnable onTap = () -> {
+                closeNotificationPanel();
+                if (it.localAction != null) {
+                    it.localAction.run();
+                } else if (it.contentIntent != null) {
+                    try { it.contentIntent.send(); } catch (Throwable ignored) {}
+                }
+            };
+            Runnable onClear = it.clearable ? () -> {
+                MediaListenerService.dismiss(it.key);
+                renderNotificationList();
+            } : null;
+            notifListWrap.addView(buildIosNotifCard(cardColor, pal, it.icon, it.appName, ago,
+                    it.title, it.body, it.clearable, onTap, onClear));
+        }
+    }
+
+    private View buildIosNotifCard(int cardColor, ThemePalette pal, android.graphics.drawable.Drawable icon,
+                                   String appName, String timeText, String title, String body,
+                                   boolean clearable, Runnable onTap, Runnable onClear) {
+        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
+        card.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding((int) dp(14), (int) dp(12), (int) dp(14), (int) dp(12));
+        GradientDrawable cbg = new GradientDrawable();
+        cbg.setColor(cardColor);
+        cbg.setCornerRadius(dp(20));
+        card.setBackground(cbg);
+        android.widget.LinearLayout.LayoutParams clp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = (int) dp(10);
+        card.setLayoutParams(clp);
+        card.setOnClickListener(v -> { if (onTap != null) onTap.run(); });
+
+        android.widget.ImageView iv = new android.widget.ImageView(this);
+        if (icon != null) iv.setImageDrawable(icon);
+        else iv.setImageResource(R.mipmap.ic_launcher);
+        android.widget.LinearLayout.LayoutParams ilp = new android.widget.LinearLayout.LayoutParams(
+                (int) dp(36), (int) dp(36));
+        ilp.rightMargin = (int) dp(12);
+        card.addView(iv, ilp);
+
+        android.widget.LinearLayout col = new android.widget.LinearLayout(this);
+        col.setOrientation(android.widget.LinearLayout.VERTICAL);
+
+        android.widget.LinearLayout top = new android.widget.LinearLayout(this);
+        top.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView appTv = new TextView(this);
+        appTv.setText(appName == null ? "" : appName);
+        appTv.setTextSize(12);
+        appTv.setTextColor(pal.sub);
+        appTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        top.addView(appTv, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tmTv = new TextView(this);
+        tmTv.setText(timeText);
+        tmTv.setTextSize(11);
+        tmTv.setTextColor(pal.sub);
+        top.addView(tmTv);
+
+        if (clearable && onClear != null) {
+            TextView x = new TextView(this);
+            x.setText("\u00D7");
+            x.setTextSize(15);
+            x.setTextColor(pal.sub);
+            x.setPadding((int) dp(10), 0, (int) dp(2), 0);
+            x.setOnClickListener(v -> onClear.run());
+            top.addView(x);
+        }
+        col.addView(top);
+
+        if (title != null && !title.isEmpty()) {
+            TextView tTv = new TextView(this);
+            tTv.setText(title);
+            tTv.setTextSize(14.5f);
+            tTv.setTextColor(pal.fg);
+            tTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+            tTv.setMaxLines(1);
+            tTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            col.addView(tTv);
+        }
+        if (body != null && !body.isEmpty()) {
+            TextView bTv = new TextView(this);
+            bTv.setText(body);
+            bTv.setTextSize(13f);
+            bTv.setTextColor(pal.fg);
+            bTv.setMaxLines(3);
+            bTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            col.addView(bTv);
+        }
+
+        card.addView(col, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return card;
+    }
+
+    private static String formatAgo(long whenMs) {
+        if (whenMs <= 0) return "now";
+        long diffS = Math.max(0, (System.currentTimeMillis() - whenMs) / 1000);
+        if (diffS < 60) return "now";
+        long diffM = diffS / 60;
+        if (diffM < 60) return diffM + "m ago";
+        long diffH = diffM / 60;
+        if (diffH < 24) return diffH + "h ago";
+        return (diffH / 24) + "d ago";
     }
 }

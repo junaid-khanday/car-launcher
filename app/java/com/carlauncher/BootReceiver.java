@@ -13,7 +13,7 @@ import android.view.WindowManager;
 public final class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(final Context c, Intent intent) {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
-        if (Prefs.bool(c, Prefs.OPEN_AT_START, false)) {
+        if (Prefs.bool(c, Prefs.OPEN_AT_START, true)) {
             bringHome(c, 0);
             // Some Topway stock launchers appear a few seconds after boot and cover ours.
             if (Settings.canDrawOverlays(c)) {

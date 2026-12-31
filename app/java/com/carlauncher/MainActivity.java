@@ -32,6 +32,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private static final int REQ_PICK_TILE = 42;
     private static final int REQ_PICK_BUTTON = 43;
     private static final int REQ_PICK_VIDEO = 44;
+    private static final int REQ_HOME_ROLE = 45;
+    private boolean defaultHomePrompted;
 
     private FrameLayout root;
     private HomeView view;
@@ -154,6 +156,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         view.onResume();
         applyWindowMode();
         FloatingBackService.sync(this);
+        maybePromptDefaultHome();
         if (videoOpen) {
             if (videoWeb != null) videoWeb.onResume();
             syncVideoOverlay();
@@ -364,6 +367,14 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (req == REQ_PICK_VIDEO) {
             if (res == RESULT_OK && data != null && data.getData() != null) {
                 openLocalVideoInCard(data.getData());
+            }
+            return;
+        }
+        if (req == REQ_HOME_ROLE) {
+            if (isDefaultHome()) {
+                Prefs.setBool(this, Prefs.OPEN_AT_START, true);
+                Prefs.setBool(this, Prefs.HOME_PROMPT_SKIP, false);
+                Toast.makeText(this, "Set as default launcher", Toast.LENGTH_SHORT).show();
             }
             return;
         }
@@ -1725,6 +1736,55 @@ public final class MainActivity extends android.app.Activity implements HomeView
             String s = et.getText().toString().trim();
             if (!s.isEmpty()) c.accept(Float.parseFloat(s));
         } catch (Exception ignored) {}
+    }
+
+    private boolean isDefaultHome() {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.app.role.RoleManager rm = (android.app.role.RoleManager) getSystemService(ROLE_SERVICE);
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME)) {
+                    return rm.isRoleHeld(android.app.role.RoleManager.ROLE_HOME);
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            return ri != null && ri.activityInfo != null && getPackageName().equals(ri.activityInfo.packageName);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void maybePromptDefaultHome() {
+        if (isDefaultHome()) {
+            Prefs.setBool(this, Prefs.HOME_PROMPT_SKIP, false);
+            return;
+        }
+        if (defaultHomePrompted || Prefs.bool(this, Prefs.HOME_PROMPT_SKIP, false)) return;
+        defaultHomePrompted = true;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Set as default launcher?")
+                .setMessage("Keep CarLauncher as your default Home screen so it stays active whenever you start or stop the car.")
+                .setPositiveButton("Set default", (d, w) -> {
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        try {
+                            android.app.role.RoleManager rm = (android.app.role.RoleManager) getSystemService(ROLE_SERVICE);
+                            if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME)) {
+                                startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME), REQ_HOME_ROLE);
+                                return;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS));
+                    } catch (Exception e) {
+                        Toast.makeText(this, "Open Android Settings > Default Home app", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNeutralButton("Don't ask again", (d, w) -> Prefs.setBool(this, Prefs.HOME_PROMPT_SKIP, true))
+                .setNegativeButton("Later", null)
+                .show();
     }
 
     @Override public void stockHome() {

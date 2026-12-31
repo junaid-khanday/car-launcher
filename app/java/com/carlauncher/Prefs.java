@@ -78,6 +78,7 @@ final class Prefs {
     static final String UPDATE_TOKEN = "update_token";
     static final String SETUP_DONE = "setup_done";
     static final String SETUP_SEEN = "setup_seen";
+    static final String HOME_PROMPT_SKIP = "home_prompt_skip";
     static final String CRASH = "crash";
     static final String CRASH_AT = "crash_at";
 

@@ -319,15 +319,13 @@ public final class SettingsActivity extends Activity {
                 v -> startActivity(new Intent(this, EngineActivity.class)));
         row("Fuel Log", "Optional companion app", fuelLabel(), v -> {
             Intent i = Shortcuts.fuelLog(this);
-            if (i == null) startActivity(new Intent(this, AppStoreActivity.class));
+            if (i == null) Toast.makeText(this, "Fuel Log not installed", Toast.LENGTH_SHORT).show();
             else startActivity(i);
         });
         row("Guided setup", "Step-by-step checklist", "Open",
                 v -> startActivity(new Intent(this, SetupActivity.class)));
         row("Diagnostics", "Check permissions & last crash", "Open",
                 v -> startActivity(new Intent(this, DiagnosticsActivity.class)));
-        row("Recommended apps", "Optional free apps", "Open",
-                v -> startActivity(new Intent(this, AppStoreActivity.class)));
 
         // ---- Permissions ----
         section("Permissions");

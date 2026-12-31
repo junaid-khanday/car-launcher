@@ -68,7 +68,6 @@ public final class DiagnosticsActivity extends Activity {
         row("OBD-II plug", plug.isEmpty() ? "Not set" : ObdClient.status(),
                 () -> startActivity(new Intent(this, EngineActivity.class)));
         row("MCU broadcast", mcu.isEmpty() ? "Not set" : mcu, null);
-        row("Recommended apps", "Open", () -> startActivity(new Intent(this, AppStoreActivity.class)));
 
         String crash = Prefs.str(this, Prefs.CRASH, "");
         if (!crash.isEmpty()) {

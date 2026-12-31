@@ -60,6 +60,7 @@ final class HomeView extends View {
         void openOdoEditor();
         void openAqiPage();
         void openWeatherPage();
+        void openSettingsSection(String section);
         void beginPickGeo(String prefKey, String label);
     }
 
@@ -1544,7 +1545,7 @@ final class HomeView extends View {
                 break;
             }
             case HIT_DATETIME:
-                actions.launch(new Intent(android.provider.Settings.ACTION_DATE_SETTINGS));
+                actions.openSettingsSection("Display & look");
                 break;
             case HIT_AQI_WX: {
                 // left side = AQI, right side = weather

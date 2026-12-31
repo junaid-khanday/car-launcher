@@ -1551,6 +1551,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public void openSettings() { startActivity(new Intent(this, SettingsActivity.class)); }
+    @Override public void openSettingsSection(String section) {
+        startActivity(new Intent(this, SettingsActivity.class).putExtra("section", section));
+    }
     @Override public void openEngine() { startActivity(new Intent(this, EngineActivity.class)); }
 
     @Override public void openAqiPage() {

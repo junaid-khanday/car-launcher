@@ -82,6 +82,8 @@ public final class SettingsActivity extends Activity {
         sv.addView(root);
         setContentView(sv);
 
+        String sec = getIntent().getStringExtra("section");
+        if (sec != null && !sec.isEmpty()) openSection = sec;
         applyWindowMode();
         rebuild();
     }

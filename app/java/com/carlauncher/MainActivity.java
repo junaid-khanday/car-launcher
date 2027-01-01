@@ -2025,18 +2025,13 @@ public final class MainActivity extends android.app.Activity implements HomeView
                     if (p.waitFor() == 0) return;
                 } catch (Throwable ignored) {}
             }
-            // 4. Fallback on unrooted devices / emulator: full activity + intro restart (AlarmManager.setExact is blocked on API 31+)
+            // 4. Fallback on unrooted phones / emulator: recreate MainActivity cleanly (singleTask + finish() can exit instead of restarting)
             uiHandler.post(() -> {
                 Toast.makeText(MainActivity.this,
-                        "System reboot needs root/system permission — restarting launcher",
+                        "Phone OS blocks reboot without root — restarting launcher",
                         Toast.LENGTH_SHORT).show();
-                try {
-                    Intent i = new Intent(MainActivity.this, MainActivity.class)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                    startActivity(i);
-                    overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
-                } catch (Throwable ignored) {}
-                try { finish(); } catch (Throwable ignored) {}
+                Welcome.resetHeard();
+                try { recreate(); } catch (Throwable ignored) {}
             });
         }, "carlauncher-reboot").start();
     }

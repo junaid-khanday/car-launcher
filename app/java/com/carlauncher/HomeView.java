@@ -217,7 +217,7 @@ final class HomeView extends View {
             } else if (t >= HIT_ICON_BASE && t < HIT_ICON_BASE + 4) {
                 actions.pickButton(t - HIT_ICON_BASE);
             } else if (t == HIT_DRAWER_APP) {
-                toggleHiddenApp(touchX, downY);
+                showDrawerAppOptions(touchX, downY);
             }
         }
     };
@@ -1918,18 +1918,62 @@ final class HomeView extends View {
                 .setNegativeButton("Cancel", null).show();
     }
 
-    private void toggleHiddenApp(float x, float y) {
+    private void showDrawerAppOptions(float x, float y) {
         int base = Math.max(0, drawerScroll) * drawerCols;
         for (int i = 0; i < drawerAppRects.size(); i++) {
             if (drawerAppRects.get(i).contains(x, y)) {
                 int idx = base + i;
                 if (drawerApps != null && idx < drawerApps.size()) {
-                    Shortcuts.toggleHidden(c, drawerApps.get(idx).id());
-                    invalidate();
+                    final Apps.AppItem a = drawerApps.get(idx);
+                    boolean canUninstall = !c.getPackageName().equals(a.pkg);
+                    try {
+                        android.content.pm.ApplicationInfo ai = c.getPackageManager().getApplicationInfo(a.pkg, 0);
+                        boolean isSys = (ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+                        boolean isUpdatedSys = (ai.flags & android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
+                        if (isSys && !isUpdatedSys) canUninstall = false;
+                    } catch (Throwable ignored) {}
+                    final java.util.List<String> items = new java.util.ArrayList<>();
+                    if (canUninstall) items.add("Uninstall");
+                    items.add("App info");
+                    items.add("Hide / show in drawer");
+                    new android.app.AlertDialog.Builder(c)
+                            .setTitle(a.label)
+                            .setItems(items.toArray(new String[0]), (d, which) -> {
+                                String sel = items.get(which);
+                                if ("Uninstall".equals(sel)) {
+                                    uninstallApp(a.pkg);
+                                } else if ("App info".equals(sel)) {
+                                    openAppInfo(a.pkg);
+                                } else {
+                                    Shortcuts.toggleHidden(c, a.id());
+                                    invalidate();
+                                }
+                            })
+                            .show();
                 }
                 return;
             }
         }
+    }
+
+    private void uninstallApp(String pkg) {
+        try {
+            Intent del = new Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:" + pkg));
+            del.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(del);
+            releaseDrawerApps();
+        } catch (Throwable ignored) {
+            openAppInfo(pkg);
+        }
+    }
+
+    private void openAppInfo(String pkg) {
+        try {
+            Intent info = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + pkg));
+            info.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(info);
+        } catch (Throwable ignored) {}
     }
 
     private void launchDrawerApp(float x, float y) {

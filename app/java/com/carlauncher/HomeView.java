@@ -49,9 +49,6 @@ final class HomeView extends View {
         void setBrightness(float brightness);
         void resetTrip();
         void toggleMute();
-        void restartLauncher();
-        void volumeUp();
-        void volumeDown();
         boolean isMuted();
         void openInCardVideo();
         boolean isInCardVideoOpen();
@@ -66,8 +63,8 @@ final class HomeView extends View {
         void openWeatherPage();
         void openSettingsSection(String section);
         void beginPickGeo(String prefKey, String label);
-        void openNotificationPanel();
         void speakWeather(String msg);
+        boolean openBluetoothQuickAction();
     }
 
     private static final int HIT_GAUGE = 1,
@@ -77,9 +74,6 @@ final class HomeView extends View {
             HIT_MEDIA_CARD = 40, HIT_MEDIA_PREV = 41, HIT_MEDIA_PLAY = 42, HIT_MEDIA_NEXT = 43,
             HIT_MEDIA_VIDEO = 44,
             HIT_MUTE = 50,
-            HIT_RESTART = 51,
-            HIT_VOL_DOWN = 52,
-            HIT_VOL_UP = 53,
             HIT_ICON_BASE = 60, // 0..5 -> 60..65
             HIT_DRAWER_CAR = 80, HIT_DRAWER_ENGINE = 81, HIT_DRAWER_SETTINGS = 82,
             HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85,
@@ -128,9 +122,6 @@ final class HomeView extends View {
     private final RectF mediaVideoBtnRect = new RectF();
     private final RectF[] mediaBtnRects = new RectF[3];
     private final RectF muteRect = new RectF();
-    private final RectF restartRect = new RectF();
-    private final RectF volDownRect = new RectF();
-    private final RectF volUpRect = new RectF();
     private final RectF iconsCardRect = new RectF();
     private final RectF[] iconRects = new RectF[QUICK_COUNT];
 
@@ -155,9 +146,10 @@ final class HomeView extends View {
     private float brightness = 1f;
     private WeatherClient.Info wx = new WeatherClient.Info();
     private boolean introShown;
-    private boolean wxSpeakPending = true;
     private boolean wxFromTap = false;
-    private String lastWxSpokenKey = "";
+    private boolean firstWxAnnounced = false;
+    private long lastWxWarnAtMs = 0L;
+    private static final long WX_WARN_COOLDOWN_MS = 12L * 60_000L;
     private int pressed = -1;
     private int longPressTarget = -1;
     private float touchX, downY;
@@ -171,6 +163,7 @@ final class HomeView extends View {
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             updateDayNight();
+            maybeFetchWeather(false);
             invalidate();
             // Save CPU/battery on low-power head units: 33ms intro, 1s driving, 10s parked idle
             long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f ? 1000 : 10000);
@@ -401,21 +394,11 @@ final class HomeView extends View {
             drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
 
             // Bottom-right: Media + Mute
-            float muteH = Math.max(dp(58), botH * 0.26f);
-            float ctrlH = Math.max(dp(44), botH * 0.18f);
-            mediaCardRect.set(rightX, botY, rightX + colW, botY + botH - muteH - ctrlH - gap * 2);
-            muteRect.set(rightX, mediaCardRect.bottom + gap, rightX + colW, mediaCardRect.bottom + gap + muteH);
-            float ctlTop = muteRect.bottom + gap;
-            float ctlBottom = botY + botH;
-            float splitX = rightX + colW * 0.52f;
-            restartRect.set(rightX, ctlTop, splitX - gap / 2f, ctlBottom);
-            volDownRect.set(splitX + gap / 2f, ctlTop, splitX + gap / 2f + (rightX + colW - (splitX + gap / 2f) - gap / 2f) / 2f, ctlBottom);
-            volUpRect.set(volDownRect.right + gap / 2f, ctlTop, rightX + colW, ctlBottom);
+            float muteH = Math.max(dp(58), botH * 0.28f);
+            mediaCardRect.set(rightX, botY, rightX + colW, botY + botH - muteH - gap);
+            muteRect.set(rightX, mediaCardRect.bottom + gap, rightX + colW, botY + botH);
             drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
             drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
-            drawRestartCard(cv, restartRect, card, pressBg, fg, sub);
-            drawVolButton(cv, volDownRect, card, pressBg, fg, false);
-            drawVolButton(cv, volUpRect, card, pressBg, fg, true);
         } else {
             // Wide 3-column layout matching 1-home.png / 2-driving.png / 3-light.png / 5-no-fuel-log.png
             float availW = w - pad * 2 - gap * 2;
@@ -435,29 +418,16 @@ final class HomeView extends View {
             // Column 2: Map/Work/Home + AQI/Weather + Utility rows
             drawMiddleColumn(cv, x2, pad, midW, colH, gap, card, pressBg, divider, fg, sub, accent, warn);
 
-            // Column 3: Media + Mute + Restart/Volume + 3x2 Quick Icons
-            float mediaH = (colH - gap * 3) * 0.36f;
-            float muteH  = (colH - gap * 3) * 0.14f;
-            float ctrlH  = (colH - gap * 3) * 0.10f;
-            float iconsH = colH - gap * 3 - mediaH - muteH - ctrlH;
+            // Column 3: Media + Mute + 3x2 Quick Icons
+            float mediaH = (colH - gap * 2) * 0.40f;
+            float muteH  = (colH - gap * 2) * 0.16f;
 
             mediaCardRect.set(x3, pad, x3 + rightW, pad + mediaH);
             muteRect.set(x3, mediaCardRect.bottom + gap, x3 + rightW, mediaCardRect.bottom + gap + muteH);
-            float ctlTop = muteRect.bottom + gap;
-            float ctlBottom = ctlTop + ctrlH;
-            float splitX = x3 + rightW * 0.52f;
-            restartRect.set(x3, ctlTop, splitX - gap / 2f, ctlBottom);
-            float volAreaLeft = splitX + gap / 2f;
-            float volBtnW = (x3 + rightW - volAreaLeft - gap / 2f) / 2f;
-            volDownRect.set(volAreaLeft, ctlTop, volAreaLeft + volBtnW, ctlBottom);
-            volUpRect.set(volDownRect.right + gap / 2f, ctlTop, x3 + rightW, ctlBottom);
-            iconsCardRect.set(x3, restartRect.bottom + gap, x3 + rightW, pad + colH);
+            iconsCardRect.set(x3, muteRect.bottom + gap, x3 + rightW, pad + colH);
 
             drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
             drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
-            drawRestartCard(cv, restartRect, card, pressBg, fg, sub);
-            drawVolButton(cv, volDownRect, card, pressBg, fg, false);
-            drawVolButton(cv, volUpRect, card, pressBg, fg, true);
             drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
         }
 
@@ -970,50 +940,6 @@ final class HomeView extends View {
         text.setTextAlign(Paint.Align.LEFT);
         text.setColor(muted ? warn : fg);
         cv.drawText(label, startX + iconSz + dp(12), r.centerY() + text.getTextSize() * 0.34f, text);
-    }
-
-    private void drawVolButton(Canvas cv, RectF r, int card, int pressBg, int fg, boolean up) {
-        drawRound(cv, r, dp(22), pressed == (up ? HIT_VOL_UP : HIT_VOL_DOWN) ? pressBg : card);
-        stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(dp(2f));
-        stroke.setColor(fg);
-        stroke.setStrokeCap(Paint.Cap.ROUND);
-        float cx = r.centerX();
-        float cy = r.centerY();
-        float s = Math.min(dp(10), r.height() * 0.22f);
-        cv.drawLine(cx - s, cy, cx + s, cy, stroke);
-        if (up) cv.drawLine(cx, cy - s, cx, cy + s, stroke);
-        stroke.setStrokeCap(Paint.Cap.BUTT);
-
-        text.setTextAlign(Paint.Align.CENTER);
-        text.setTypeface(medFace);
-        text.setTextSize(dp(8.5f));
-        text.setColor(fg);
-        cv.drawText(up ? "VOL" : "VOL", cx, r.bottom - dp(4), text);
-    }
-
-    private void drawRestartCard(Canvas cv, RectF r, int card, int pressBg, int fg, int sub) {
-        drawRound(cv, r, dp(22), pressed == HIT_RESTART ? pressBg : card);
-        float iconSz = Math.min(dp(20), r.height() * 0.45f);
-        float cx = r.left + dp(18) + iconSz / 2f;
-        float cy = r.centerY();
-        stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(dp(1.8f));
-        stroke.setColor(fg);
-        stroke.setStrokeCap(Paint.Cap.ROUND);
-        android.graphics.RectF arc = new android.graphics.RectF(cx - iconSz/2f, cy - iconSz/2f, cx + iconSz/2f, cy + iconSz/2f);
-        cv.drawArc(arc, -40, 300, false, stroke);
-        float ax = cx + (float)(Math.cos(Math.toRadians(-40)) * iconSz/2f);
-        float ay = cy + (float)(Math.sin(Math.toRadians(-40)) * iconSz/2f);
-        cv.drawLine(ax, ay, ax - dp(4), ay - dp(2), stroke);
-        cv.drawLine(ax, ay, ax - dp(1), ay + dp(4), stroke);
-        stroke.setStrokeCap(Paint.Cap.BUTT);
-
-        text.setTextAlign(Paint.Align.LEFT);
-        text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(14), Math.min(dp(20), r.height() * 0.34f)));
-        text.setColor(fg);
-        cv.drawText("Restart", cx + iconSz/2f + dp(10), r.centerY() + text.getTextSize() * 0.34f, text);
     }
 
     private void drawIconsCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent) {
@@ -1628,9 +1554,6 @@ final class HomeView extends View {
             return HIT_MEDIA_CARD;
         }
         if (muteRect.contains(x, y)) return HIT_MUTE;
-        if (restartRect.contains(x, y)) return HIT_RESTART;
-        if (volDownRect.contains(x, y)) return HIT_VOL_DOWN;
-        if (volUpRect.contains(x, y)) return HIT_VOL_UP;
         for (int i = 0; i < QUICK_COUNT; i++) if (iconRects[i].contains(x, y)) return HIT_ICON_BASE + i;
         return -1;
     }
@@ -1664,13 +1587,6 @@ final class HomeView extends View {
                         pressed = -1;
                         invalidate();
                     }
-                } else if (!drawerOpen && !carPickerOpen && downY < dp(80) && (y - downY) > dp(34)
-                        && Math.abs(x - touchX) < dp(60)) {
-                    scrolling = true;
-                    handler.removeCallbacks(longPress);
-                    pressed = -1;
-                    actions.openNotificationPanel();
-                    invalidate();
                 } else if (Math.abs(x - touchX) > dp(14) || Math.abs(y - downY) > dp(14)) {
                     handler.removeCallbacks(longPress);
                     pressed = -1;
@@ -1722,7 +1638,7 @@ final class HomeView extends View {
                 carPickerOpen = true; actions.onOverlayVisibilityChanged();
                 break;
             case HIT_MAP:
-                actions.openInCardMap(null);
+                actions.openFullMap(null);
                 break;
             case HIT_WORK: {
                 String wk = Prefs.str(c, Prefs.WORK_GEO, "").trim();
@@ -1738,7 +1654,6 @@ final class HomeView extends View {
                 actions.openSettingsSection("Display & look");
                 break;
             case HIT_AQI_WX: {
-                wxSpeakPending = true;
                 wxFromTap = true;
                 maybeFetchWeather(true);
                 if (wx != null && !wx.text.isEmpty()) maybeSpeakWeather(wx);
@@ -1764,9 +1679,6 @@ final class HomeView extends View {
                 break;
             }
             case HIT_MUTE: actions.toggleMute(); break;
-            case HIT_RESTART: actions.restartLauncher(); break;
-            case HIT_VOL_DOWN: actions.volumeDown(); break;
-            case HIT_VOL_UP: actions.volumeUp(); break;
             case HIT_ICON_BASE:
                 // Open generic in-card media chooser unless the user explicitly pinned another app here
                 if (Prefs.str(c, Prefs.BUTTON + 0, "").isEmpty()) actions.openInCardVideo();
@@ -1774,7 +1686,10 @@ final class HomeView extends View {
                 break;
             case HIT_ICON_BASE + 1: launchQuickSlot(1, null, Apps.MUSIC); break;
             case HIT_ICON_BASE + 2: launchQuickSlot(2, null, Apps.RADIO); break;
-            case HIT_ICON_BASE + 3: launchQuickSlot(3, null, Apps.BLUETOOTH); break;
+            case HIT_ICON_BASE + 3:
+                if (Prefs.str(c, Prefs.BUTTON + 3, "").isEmpty() && actions.openBluetoothQuickAction()) break;
+                launchQuickSlot(3, null, Apps.BLUETOOTH);
+                break;
             case HIT_ICON_BASE + 4: toggleTheme(); break;
             case HIT_ICON_BASE + 5: drawerOpen = true; actions.onOverlayVisibilityChanged(); break;
             case HIT_DRAWER_CAR:    drawerOpen = false; carPickerOpen = true; actions.onOverlayVisibilityChanged(); break;
@@ -1806,38 +1721,74 @@ final class HomeView extends View {
     }
 
     private void maybeSpeakWeather(WeatherClient.Info info) {
-        if (info == null || info.text == null || info.text.isEmpty()) return;
-        String key = info.code + "|" + info.temp + "|" + info.aqiNum;
-        if (!wxSpeakPending && key.equals(lastWxSpokenKey)) return;
+        if (info == null) return;
         boolean immediate = wxFromTap;
-        wxSpeakPending = false;
         wxFromTap = false;
-        lastWxSpokenKey = key;
-        int code = info.code;
-        StringBuilder sb = new StringBuilder();
-        if (code >= 95) {
-            sb.append("Thunderstorm detected. Heavy rain and low visibility, drive carefully.");
-        } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
-            sb.append("Snow detected. Road may be slippery, drive carefully.");
-        } else if (code == 45 || code == 48) {
-            sb.append("Fog detected. Low visibility, drive carefully.");
-        } else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
-            if (!Float.isNaN(info.celsius) && info.celsius <= 2f) {
-                sb.append("Freezing rain detected. Road may be icy and slippery.");
-            } else {
-                sb.append("Rain detected. Road may be slippery, drive carefully.");
-            }
-        } else {
-            sb.append("Current weather");
-            if (!Float.isNaN(info.celsius)) sb.append(", ").append(Math.round(info.celsius)).append(" degrees");
-            sb.append(", ").append(info.text).append('.');
+        long now = System.currentTimeMillis();
+
+        if (!firstWxAnnounced) {
+            firstWxAnnounced = true;
+            lastWxWarnAtMs = now;
+            String firstMsg = buildBadWeatherWarning(info);
+            if (firstMsg == null) firstMsg = buildInitialWeatherSummary(info);
+            if (firstMsg == null) return;
+            final String msg = firstMsg;
+            if (immediate) actions.speakWeather(msg);
+            else handler.postDelayed(() -> actions.speakWeather(msg), 4500);
+            return;
         }
-        if (!Float.isNaN(info.celsius) && code >= 45) {
-            sb.append(" Temperature ").append(Math.round(info.celsius)).append(" degrees.");
+
+        String msg = buildBadWeatherWarning(info);
+        if (msg == null) return; // After first entry, only announce bad weather warnings.
+
+        if (!immediate && lastWxWarnAtMs > 0L && (now - lastWxWarnAtMs) < WX_WARN_COOLDOWN_MS) {
+            return;
         }
-        final String msg = sb.toString();
+        lastWxWarnAtMs = now;
         if (immediate) actions.speakWeather(msg);
         else handler.postDelayed(() -> actions.speakWeather(msg), 4500);
+    }
+
+    private static String buildInitialWeatherSummary(WeatherClient.Info info) {
+        if (info.text == null || info.text.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder("Current weather");
+        if (!Float.isNaN(info.celsius)) sb.append(", ").append(Math.round(info.celsius)).append(" degrees");
+        sb.append(", ").append(info.text).append('.');
+        return sb.toString();
+    }
+
+    private static String buildBadWeatherWarning(WeatherClient.Info info) {
+        int code = info.code;
+        if (code >= 95) {
+            return "Thunderstorm warning. Heavy rain and low visibility, drive carefully.";
+        }
+        if (code == 75 || code == 86) {
+            return "Heavy snow and avalanche risk. Road may be slippery, drive carefully.";
+        }
+        if ((code >= 71 && code <= 77) || code == 85) {
+            return "Snow warning. Road may be slippery, drive carefully.";
+        }
+        if (code == 45 || code == 48) {
+            return "Fog warning. Low visibility, drive carefully.";
+        }
+        if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+            if (!Float.isNaN(info.celsius) && info.celsius <= 2f) {
+                return "Freezing rain warning. Road may be icy and slippery, drive carefully.";
+            }
+            if (code == 65 || code == 67 || code == 82 || code == 55 || code == 57) {
+                return "Heavy rain warning. Road may be slippery, drive carefully.";
+            }
+            return "Rain warning. Road may be slippery, drive carefully.";
+        }
+        if (info.alert != null) {
+            String al = info.alert.toLowerCase(java.util.Locale.US);
+            if (al.contains("avalanche") || al.contains("storm") || al.contains("snow")
+                    || al.contains("fog") || al.contains("ice") || al.contains("flood")
+                    || al.contains("wind")) {
+                return "Weather warning: " + info.alert + ". Drive carefully.";
+            }
+        }
+        return null;
     }
 
     private void toggleParkingTimer() {

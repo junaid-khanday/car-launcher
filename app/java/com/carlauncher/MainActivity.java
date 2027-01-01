@@ -63,6 +63,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private boolean mapOpen;
     private boolean mapFullscreen;
     private NavVoice navVoice;
+    private BtCallMonitor btMonitor;
+    private View btCallBanner;
     private final Runnable navVoiceTick = new Runnable() {
         @Override public void run() {
             if (mapOpen && navVoice != null && trip != null && trip.hasCoords()) {
@@ -78,11 +80,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private final android.content.BroadcastReceiver obdUpdateReceiver = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context ctx, Intent intent) {
             if (view != null) view.invalidate();
-        }
-    };
-    private final android.content.BroadcastReceiver notifUpdateReceiver = new android.content.BroadcastReceiver() {
-        @Override public void onReceive(android.content.Context ctx, Intent intent) {
-            if (notifPanel != null) renderNotificationList();
         }
     };
     private final Runnable driveAlertTick = new Runnable() {
@@ -149,6 +146,20 @@ public final class MainActivity extends android.app.Activity implements HomeView
                     Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
         }
         ObdClient.start(this);
+        if (btMonitor == null) {
+            btMonitor = new BtCallMonitor(this, new BtCallMonitor.Listener() {
+                @Override public void onCallStateChanged(int state, String numberOrName) {
+                    uiHandler.post(() -> updateBtCallBanner(state, numberOrName));
+                }
+                @Override public void onBtConnectionChanged(String deviceName) {
+                    uiHandler.post(() -> {
+                        if (media != null) media.refresh();
+                        if (view != null) view.invalidate();
+                    });
+                }
+            });
+        }
+        btMonitor.start();
         DriveService.sync(this);
         Welcome.maybe(this);
         handleSimIntent(getIntent());
@@ -180,13 +191,25 @@ public final class MainActivity extends android.app.Activity implements HomeView
         applyWindowMode();
         FloatingBackService.sync(this);
         ObdClient.start(this);
+        if (btMonitor == null) {
+            btMonitor = new BtCallMonitor(this, new BtCallMonitor.Listener() {
+                @Override public void onCallStateChanged(int state, String numberOrName) {
+                    uiHandler.post(() -> updateBtCallBanner(state, numberOrName));
+                }
+                @Override public void onBtConnectionChanged(String deviceName) {
+                    uiHandler.post(() -> {
+                        if (media != null) media.refresh();
+                        if (view != null) view.invalidate();
+                    });
+                }
+            });
+        }
+        btMonitor.start();
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(obdUpdateReceiver, new android.content.IntentFilter("com.carlauncher.OBD_UPDATE"), RECEIVER_NOT_EXPORTED);
-                registerReceiver(notifUpdateReceiver, new android.content.IntentFilter(MediaListenerService.ACTION_NOTIF_UPDATE), RECEIVER_NOT_EXPORTED);
             } else {
                 registerReceiver(obdUpdateReceiver, new android.content.IntentFilter("com.carlauncher.OBD_UPDATE"));
-                registerReceiver(notifUpdateReceiver, new android.content.IntentFilter(MediaListenerService.ACTION_NOTIF_UPDATE));
             }
         } catch (Throwable ignored) {}
         if (media != null) media.refresh();
@@ -198,7 +221,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         if (videoOpen) {
             moveVideoToBgOverlay(false);
-            if (videoWeb != null) videoWeb.onResume();
+            if (videoWeb != null) { if (!videoIsLocal) markVideoSystemTransition(); }
+            moveVideoToBgOverlay(false);
+            if (videoWeb != null) { videoWeb.onResume(); if (!videoIsLocal) { videoWeb.resumeTimers(); scheduleBgResumeBurst(); } }
             syncVideoOverlay();
         }
         if (mapOpen) {
@@ -214,18 +239,31 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override protected void onPause() {
         FloatingBackService.notifyActivity(false);
+        if (btMonitor != null) btMonitor.stop();
         try { unregisterReceiver(obdUpdateReceiver); } catch (Throwable ignored) {}
-        try { unregisterReceiver(notifUpdateReceiver); } catch (Throwable ignored) {}
+
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.removeCallbacks(driveAlertTick);
         // Keep videoWeb playing across Camera, Navigation, Settings, etc. until user pauses or closes it.
         if (videoOpen && videoWeb != null && !videoIsLocal && !isFinishing()) {
+            markVideoSystemTransition();
             moveVideoToBgOverlay(true);
+            videoWeb.resumeTimers();
+            scheduleBgResumeBurst();
         }
         if (mapWeb != null) mapWeb.onPause();
         if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
         view.onPause();
         super.onPause();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && videoOpen && videoWeb != null && !videoIsLocal && !isFinishing()) {
+            markVideoSystemTransition();
+            videoWeb.resumeTimers();
+            scheduleBgResumeBurst();
+        }
     }
 
     @Override public void onTrimMemory(int level) {
@@ -831,7 +869,21 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (videoIsLocal || videoWeb == null) return;
         final boolean fillCard = !videoFullscreen;
         String js = "(function(){"
-                + "if(!window.__clVisKeep){window.__clVisKeep=1;try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}}"
+                + "if(!window.__clVisKeep){window.__clVisKeep=1;"
+                + "try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});"
+                + "Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}"
+                + "try{var stopEv=function(ev){ev.stopImmediatePropagation();};"
+                + "document.addEventListener('visibilitychange',stopEv,true);"
+                + "document.addEventListener('webkitvisibilitychange',stopEv,true);"
+                + "window.addEventListener('pagehide',stopEv,true);"
+                + "window.addEventListener('blur',stopEv,true);}catch(e){}"
+                + "document.addEventListener('play',function(ev){if(ev&&ev.target&&ev.target.tagName==='VIDEO'){window.__clWantPlay=true;}},true);"
+                + "document.addEventListener('pause',function(ev){if(ev&&ev.target&&ev.target.tagName==='VIDEO'){"
+                + "if(Date.now()-(window.__clSysBgAt||0)<4000){"
+                + "if(window.__clWantPlay){setTimeout(function(){try{var mp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');"
+                + "if(mp&&typeof mp.playVideo==='function')mp.playVideo();else ev.target.play();}catch(e){}},80);}"
+                + "}else{window.__clWantPlay=false;}}},true);"
+                + "}"
                 + "var id='cl-yt-css';var s=document.getElementById(id);"
                 + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
                 + "var isWatch=location.pathname.indexOf('/watch')>=0||location.search.indexOf('v=')>=0;"
@@ -873,6 +925,30 @@ public final class MainActivity extends android.app.Activity implements HomeView
         uiHandler.postDelayed(this::resumeWebVideoIfPaused, 250);
         uiHandler.postDelayed(this::resumeWebVideoIfPaused, 800);
         uiHandler.postDelayed(this::resumeWebVideoIfPaused, 1500);
+    }
+
+    private void markVideoSystemTransition() {
+        if (videoIsLocal || videoWeb == null || !videoOpen) return;
+        videoWeb.evaluateJavascript("window.__clSysBgAt=Date.now();", null);
+    }
+
+    private void resumeWebVideoIfWanted() {
+        if (videoIsLocal || videoWeb == null || !videoOpen) return;
+        videoWeb.resumeTimers();
+        videoWeb.evaluateJavascript(
+                "(function(){"
+                + "if(!window.__clWantPlay)return;"
+                + "var mp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');"
+                + "if(mp&&typeof mp.playVideo==='function'){if(typeof mp.getPlayerState!=='function'||mp.getPlayerState()!==1){try{mp.playVideo();}catch(e){}}return;}"
+                + "var v=document.querySelector('video');if(v&&v.paused){try{v.play();}catch(e){}}"
+                + "})();", null);
+    }
+
+    private void scheduleBgResumeBurst() {
+        uiHandler.postDelayed(this::resumeWebVideoIfWanted, 80);
+        uiHandler.postDelayed(this::resumeWebVideoIfWanted, 320);
+        uiHandler.postDelayed(this::resumeWebVideoIfWanted, 850);
+        uiHandler.postDelayed(this::resumeWebVideoIfWanted, 1700);
     }
 
     private void toggleVideoFullscreen() {
@@ -1198,6 +1274,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 }
                 if (link != null && link.startsWith("http")
                         && (fallback == null || !fallback.contains("/maps/dir/"))) fallback = link;
+                else if (fallback == null && data != null && (data.startsWith("google.navigation:") || data.startsWith("geo:"))) fallback = schemeToMapsUrl(data);
             } else if (u.startsWith("google.navigation:")) {
                 String rest = u.substring("google.navigation:".length());
                 int qi = rest.indexOf("q=");
@@ -1219,7 +1296,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
             }
         } catch (Exception ignored) {}
         boolean realTap = userGesture || (System.currentTimeMillis() - lastMapUserTap < 4000);
-        if (fallback == null || !fallback.startsWith("http")) return true;
+        if (fallback == null || !fallback.startsWith("http")) {
+            if (u.startsWith("google.navigation:") || u.contains("scheme=google.navigation")) triggerInCardNavStart(extractNavDest(u), v.getUrl());
+            return true;
+        }
         // Ensure directions start from current GPS when Maps handoff has no origin (common on longer routes).
         if (fallback.contains("/maps/dir/") && !fallback.contains("origin=") && trip != null && trip.hasCoords()) {
             String sep = fallback.contains("?") ? "&" : "?";
@@ -1230,7 +1310,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (now - lastMapNavHandoff < 1200) return true;
         String rk = routeKey(fallback);
         String cur = v.getUrl() == null ? "" : v.getUrl();
-        if (!rk.isEmpty() && rk.equals(routeKey(cur))) return true;
+        if (!rk.isEmpty() && rk.equals(routeKey(cur))) {
+            if (u.startsWith("google.navigation:") || u.contains("scheme=google.navigation")) triggerInCardNavStart(extractNavDest(u), cur);
+            return true;
+        }
         // Allow real map intents (Directions/Start/search) even when WebView doesn't flag a gesture.
         boolean mapIntent = u.startsWith("intent:")
                 || u.startsWith("google.navigation:")
@@ -1242,10 +1325,54 @@ public final class MainActivity extends android.app.Activity implements HomeView
         lastMapNavKey = rk;
         final String fb = fallback;
         v.post(() -> v.loadUrl(fb));
+        if (u.startsWith("google.navigation:") || u.contains("scheme=google.navigation")) triggerInCardNavStart(extractNavDest(u), fb);
         return true;
     }
 
     /** Destination key of a /maps/dir/... URL, ignoring coordinates, zoom and tracking params. */
+    private String schemeToMapsUrl(String u) {
+        if (u.startsWith("google.navigation:")) {
+            String dest = extractNavDest(u);
+            String orig = (trip != null && trip.hasCoords())
+                    ? (trip.latitude() + "," + trip.longitude()) : "My+Location";
+            return "https://www.google.com/maps/dir/?api=1&origin=" + orig
+                    + "&destination=" + android.net.Uri.encode(dest)
+                    + "&travelmode=driving&force=pwa";
+        }
+        if (u.startsWith("geo:")) {
+            String rest = u.substring(4);
+            int qi = rest.indexOf("q=");
+            String q = qi >= 0 ? rest.substring(qi + 2) : rest;
+            int amp = q.indexOf('&');
+            if (amp >= 0) q = q.substring(0, amp);
+            q = android.net.Uri.decode(q.replace('+', ' '));
+            return "https://www.google.com/maps/search/?api=1&query="
+                    + android.net.Uri.encode(q) + "&force=pwa";
+        }
+        return null;
+    }
+
+    private static String extractNavDest(String u) {
+        if (u == null) return "";
+        int qi = u.indexOf("q=");
+        String dest = qi >= 0 ? u.substring(qi + 2) : u;
+        int amp = dest.indexOf('&');
+        if (amp >= 0) dest = dest.substring(0, amp);
+        int hash = dest.indexOf('#');
+        if (hash >= 0) dest = dest.substring(0, hash);
+        return android.net.Uri.decode(dest.replace('+', ' ')).trim();
+    }
+
+    private void triggerInCardNavStart(String dest, String url) {
+        if (navVoice == null) return;
+        String d = (dest == null || dest.isEmpty()) ? "destination" : dest;
+        if (mapNavMain != null) mapNavMain.setText("Navigating to " + d);
+        if (mapNavBox != null) {
+            mapNavBox.setVisibility(View.VISIBLE);
+            mapNavBox.bringToFront();
+        }
+    }
+
     private static String routeKey(String url) {
         int i = url.indexOf("/maps/dir/");
         if (i < 0) return "";
@@ -1300,10 +1427,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 lastMapUserTap = System.currentTimeMillis();
             }
             @android.webkit.JavascriptInterface public void onRoute(String summary, String dest, String url) {
-                if (navVoice != null) navVoice.onRoute(summary, dest, url);
+                // Keep original map announcements only.
             }
             @android.webkit.JavascriptInterface public void onRouteEnd() {
-                if (navVoice != null) navVoice.stop();
+                // Keep original map announcements only.
             }
         }, "carTap");
         mapWeb.setBackgroundColor(0xFFF2F2F7);
@@ -1452,7 +1579,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         uiHandler.postDelayed(videoBoundsSync, 1500);
         uiHandler.removeCallbacks(navVoiceTick);
         uiHandler.removeCallbacks(driveAlertTick);
-        uiHandler.post(navVoiceTick);
+        // Keep original map announcements only; do not poll NavVoice route TTS.
         view.invalidate();
     }
 
@@ -1483,7 +1610,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "}else if(tx==='open app'||tx==='use the app'||tx==='get the app'||tx==='open in app'){"
                 + "btns[i].style.setProperty('display','none','important');"
                 + "}"
-                + "if(!window.__carTapBound){window.__carTapBound=1;"
+                + "}if(!window.__carTapBound){window.__carTapBound=1;"
                 + "var f=function(e){if(e.isTrusted){try{carTap.onTap();}catch(err){}}};"
                 + "document.addEventListener('touchend',f,true);"
                 + "document.addEventListener('click',f,true);}"
@@ -1528,7 +1655,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "if(navKey&&navKey!==window.__clNavKey){window.__clNavKey=navKey;"
                 + "carTap.onRoute(summary,dest,location.href);}"
                 + "else if(!navKey&&window.__clNavKey){window.__clNavKey='';try{carTap.onRouteEnd();}catch(e){}}"
-                + "}})();", null);
+                + "})();", null);
     }
 
     private void showMapControlsTemporarily() {
@@ -1559,6 +1686,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         mapFullscreen = !mapFullscreen;
         if (mapFullBtn != null) mapFullBtn.setText(mapFullscreen ? "\u2199" : "\u2197");
         if (mapFullscreen) mapHost.bringToFront();
+        showMapControlsTemporarily();
         mapHost.invalidateOutline();
         syncMapOverlay();
         mapHost.requestLayout();
@@ -1679,7 +1807,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public void goBack() {
-        if (notifPanel != null) { closeNotificationPanel(); return; }
+
         if (mapFullscreen && mapOpen) { toggleMapFullscreen(); return; }
         if (videoOpen) {
             moveVideoToBgOverlay(false);
@@ -1997,78 +2125,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override public boolean isMuted() { return Prefs.bool(this, Prefs.MUTE, false); }
 
-    @Override public void restartLauncher() {
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("Restart system?")
-                .setMessage("Reboots the head unit (or performs a full cold restart if system reboot is blocked).")
-                .setPositiveButton("Restart", (d, w) -> performSystemRestart())
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void performSystemRestart() {
-        try { if (trip != null) trip.stopSimulation(); } catch (Throwable ignored) {}
-        // Show immediate black "Restarting..." screen so the restart is visibly clear
-        if (root != null) {
-            android.widget.TextView splash = new android.widget.TextView(this);
-            splash.setText("Restarting...");
-            splash.setTextSize(20);
-            splash.setTextColor(0xFFFFFFFF);
-            splash.setBackgroundColor(0xFF000000);
-            splash.setGravity(Gravity.CENTER);
-            splash.setClickable(true);
-            root.addView(splash, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            splash.bringToFront();
-        }
-        new Thread(() -> {
-            // 1. Standard PowerManager reboot (system/privileged head units)
-            try {
-                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
-                if (pm != null) pm.reboot(null);
-            } catch (Throwable ignored) {}
-            // 2. Topway / Android reboot broadcasts
-            try { sendBroadcast(new Intent("com.tw.action.REBOOT")); } catch (Throwable ignored) {}
-            try { sendBroadcast(new Intent("com.ts.MainUI.REBOOT")); } catch (Throwable ignored) {}
-            // 3. Root / shell reboot (T5 & rooted head units) with short timeout so it never hangs
-            String[][] cmds = {
-                    {"su", "-c", "reboot"},
-                    {"su", "-c", "svc power reboot"}
-            };
-            for (String[] cmd : cmds) {
-                try {
-                    Process p = Runtime.getRuntime().exec(cmd);
-                    if (p.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS) && p.exitValue() == 0) return;
-                    p.destroyForcibly();
-                } catch (Throwable ignored) {}
-            }
-        }, "carlauncher-reboot").start();
-        // 4. Guaranteed fallback on unrooted phones / emulator: recreate MainActivity cleanly
-        uiHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            Toast.makeText(MainActivity.this,
-                    "Phone OS blocks reboot without root — launcher restarted",
-                    Toast.LENGTH_SHORT).show();
-            Welcome.resetHeard();
-            try { recreate(); } catch (Throwable ignored) {}
-        }, 700);
-    }
-
-    @Override public void volumeUp() {
-        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
-    }
-    @Override public void volumeDown() {
-        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
-    }
-
     private View updateBanner;
     private boolean updateBannerDismissed;
     private void showUpdateBanner(String versionName) {
-        MediaListenerService.postLocal("carlauncher_update", "CarLauncher",
-                "Update v" + versionName + " available",
-                "Tap to download and install the latest version.",
-                () -> AppUpdater.checkAndPrompt(MainActivity.this));
-        if (notifPanel != null) renderNotificationList();
         if (root == null || updateBannerDismissed) return;
         if (updateBanner != null) {
             try { root.removeView(updateBanner); } catch (Throwable ignored) {}
@@ -2111,431 +2170,107 @@ public final class MainActivity extends android.app.Activity implements HomeView
         pill.bringToFront();
     }
 
-    // ---- iPhone-style Notification Center ----
-    private View notifPanel;
-    private android.widget.LinearLayout notifListWrap;
-    private TextView notifClearBtn;
-
     @Override public void speakWeather(String msg) {
         if (msg == null || msg.trim().isEmpty()) return;
         ensureNavVoice();
         if (navVoice != null) navVoice.announceQueued(msg);
     }
 
-    @Override public void openNotificationPanel() {
+    @Override public boolean openBluetoothQuickAction() {
+        String dev = btMonitor != null ? btMonitor.connectedDeviceName() : "";
+        if (dev == null || dev.isEmpty()) return false;
+        String[] opts = {"Call / Dial number", "Play / Pause BT Music", "Bluetooth Settings / App"};
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Bluetooth: " + dev)
+                .setItems(opts, (d, which) -> {
+                    if (which == 0) promptBtDial();
+                    else if (which == 1 && media != null) media.playPause();
+                    else {
+                        Apps.Resolved r = Apps.resolve(this, Apps.BLUETOOTH, Apps.launchableApps(this));
+                        if (r != null) launch(r.intent);
+                    }
+                })
+                .show();
+        return true;
+    }
+
+    private void promptBtDial() {
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setHint("Phone number");
+        input.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Bluetooth Call")
+                .setView(input)
+                .setPositiveButton("Call", (d, w) -> {
+                    String num = input.getText().toString().trim();
+                    if (!num.isEmpty() && btMonitor != null && !btMonitor.dial(num)) {
+                        Toast.makeText(this, "Could not place call", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void updateBtCallBanner(int state, String caller) {
         if (root == null) return;
-        if (notifPanel != null) {
-            renderNotificationList();
-            notifPanel.bringToFront();
-            return;
+        if (btCallBanner != null) {
+            try { root.removeView(btCallBanner); } catch (Throwable ignored) {}
+            btCallBanner = null;
         }
-        ThemePalette pal = ThemePalette.of(this);
-        boolean night = pal.night;
-        int backdropColor = night ? 0xEB0B0B0E : 0xEBEFEFF4;
+        if (state == BtCallMonitor.CALL_IDLE) return;
 
-        android.widget.LinearLayout overlay = new android.widget.LinearLayout(this);
-        overlay.setOrientation(android.widget.LinearLayout.VERTICAL);
-        overlay.setBackgroundColor(backdropColor);
-        overlay.setClickable(true);
-        overlay.setGravity(Gravity.CENTER_HORIZONTAL);
-        int pad = (int) dp(18);
-        overlay.setPadding(pad, (int) dp(14), pad, (int) dp(12));
-
-        // Swipe up anywhere on backdrop or grabber to close
-        final float[] swipeY = {0f};
-        overlay.setOnTouchListener((v, ev) -> {
-            if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) swipeY[0] = ev.getY();
-            else if (ev.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
-                if (swipeY[0] - ev.getY() > dp(36)) { closeNotificationPanel(); return true; }
-            }
-            return false;
-        });
-
-        // iPhone Lock/Notification Center header: Date + Large Clock
-        java.util.Date now = new java.util.Date();
-        TextView dateTv = new TextView(this);
-        dateTv.setText(new java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale.getDefault()).format(now));
-        dateTv.setTextSize(15);
-        dateTv.setTextColor(pal.sub);
-        dateTv.setGravity(Gravity.CENTER);
-        overlay.addView(dateTv);
-
-        TextView clockTv = new TextView(this);
-        boolean h24 = android.text.format.DateFormat.is24HourFormat(this);
-        clockTv.setText(new java.text.SimpleDateFormat(h24 ? "HH:mm" : "h:mm", java.util.Locale.getDefault()).format(now));
-        clockTv.setTextSize(50);
-        clockTv.setTextColor(pal.fg);
-        clockTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        clockTv.setGravity(Gravity.CENTER);
-        clockTv.setPadding(0, 0, 0, (int) dp(8));
-        overlay.addView(clockTv);
-
-        // iPhone Control Center quick card: Brightness slider + essential car toggles
-        android.widget.LinearLayout ccCard = new android.widget.LinearLayout(this);
-        ccCard.setOrientation(android.widget.LinearLayout.VERTICAL);
-        ccCard.setPadding((int) dp(14), (int) dp(10), (int) dp(14), (int) dp(10));
-        GradientDrawable ccBg = new GradientDrawable();
-        ccBg.setColor(night ? 0xD8242426 : 0xF2FFFFFF);
-        ccBg.setCornerRadius(dp(20));
-        ccCard.setBackground(ccBg);
-
-        // Brightness row (Sun icon + iOS slider + %)
-        android.widget.LinearLayout bRow = new android.widget.LinearLayout(this);
-        bRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        bRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView sunTv = new TextView(this);
-        sunTv.setText("\u2600");
-        sunTv.setTextSize(16);
-        sunTv.setTextColor(pal.accent);
-        sunTv.setPadding(0, 0, (int) dp(10), 0);
-        bRow.addView(sunTv);
-
-        android.widget.SeekBar bSeek = new android.widget.SeekBar(this);
-        bSeek.setMax(85); // 15% .. 100%
-        float curBr = getWindow().getAttributes().screenBrightness;
-        if (curBr <= 0f) {
-            try {
-                curBr = android.provider.Settings.System.getInt(getContentResolver(),
-                        android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f;
-            } catch (Throwable ignored) { curBr = 0.8f; }
-        }
-        int initPct = Math.max(15, Math.min(100, Math.round(curBr * 100f)));
-        bSeek.setProgress(initPct - 15);
-        final TextView bVal = new TextView(this);
-        bVal.setText(initPct + "%");
-        bVal.setTextSize(12);
-        bVal.setTextColor(pal.sub);
-        bVal.setPadding((int) dp(8), 0, 0, 0);
-        bSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(android.widget.SeekBar s, int p, boolean fromUser) {
-                int pct = p + 15;
-                bVal.setText(pct + "%");
-                if (!fromUser) return;
-                applyControlBrightness(pct / 100f, pal.night);
-            }
-            @Override public void onStartTrackingTouch(android.widget.SeekBar s) {}
-            @Override public void onStopTrackingTouch(android.widget.SeekBar s) {}
-        });
-        bRow.addView(bSeek, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bRow.addView(bVal);
-        ccCard.addView(bRow);
-
-        // Quick-control pills: Wi-Fi, Bluetooth, Theme, Mute, Car Settings
-        android.widget.LinearLayout qRow = new android.widget.LinearLayout(this);
-        qRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        qRow.setPadding(0, (int) dp(8), 0, 0);
-        qRow.addView(ccQuickBtn(night, pal, "Wi-Fi", false, v -> {
-            closeNotificationPanel();
-            try { startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Throwable ignored) {}
-        }), ccBtnLp());
-        qRow.addView(ccQuickBtn(night, pal, "Bluetooth", false, v -> {
-            closeNotificationPanel();
-            try { startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Throwable ignored) {}
-        }), ccBtnLp());
-        qRow.addView(ccQuickBtn(night, pal, night ? "Dark" : "Light", night, v -> {
-            Prefs.setStr(this, Prefs.THEME, night ? "day" : "night");
-            if (view != null) view.onResume();
-            closeNotificationPanel();
-            openNotificationPanel();
-        }), ccBtnLp());
-        qRow.addView(ccQuickBtn(night, pal, isMuted() ? "Muted" : "Sound", isMuted(), v -> {
-            toggleMute();
-            if (view != null) view.invalidate();
-            closeNotificationPanel();
-            openNotificationPanel();
-        }), ccBtnLp());
-        qRow.addView(ccQuickBtn(night, pal, "Settings", false, v -> {
-            closeNotificationPanel();
-            openSettings();
-        }), ccBtnLp());
-        ccCard.addView(qRow);
-
-        android.widget.LinearLayout.LayoutParams ccLp = new android.widget.LinearLayout.LayoutParams(
-                (int) Math.min(dp(640), root.getWidth() - dp(36)), ViewGroup.LayoutParams.WRAP_CONTENT);
-        ccLp.bottomMargin = (int) dp(10);
-        overlay.addView(ccCard, ccLp);
-
-        // "Notification Center" + Clear pill row
-        android.widget.LinearLayout bar = new android.widget.LinearLayout(this);
-        bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding((int) dp(4), 0, (int) dp(4), (int) dp(8));
-        TextView titleTv = new TextView(this);
-        titleTv.setText("Notification Center");
-        titleTv.setTextSize(17);
-        titleTv.setTextColor(pal.fg);
-        titleTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        bar.addView(titleTv, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        notifClearBtn = new TextView(this);
-        notifClearBtn.setText("Clear");
-        notifClearBtn.setTextSize(13);
-        notifClearBtn.setTextColor(pal.fg);
-        notifClearBtn.setPadding((int) dp(14), (int) dp(5), (int) dp(14), (int) dp(5));
-        GradientDrawable clrBg = new GradientDrawable();
-        clrBg.setColor(night ? 0xCC2C2C2E : 0xCCD8D8DF);
-        clrBg.setCornerRadius(dp(14));
-        notifClearBtn.setBackground(clrBg);
-        notifClearBtn.setOnClickListener(v -> {
-            MediaListenerService.dismissAll();
-            renderNotificationList();
-        });
-        bar.addView(notifClearBtn);
-
-        TextView closeX = new TextView(this);
-        closeX.setText("\u00D7");
-        closeX.setTextSize(18);
-        closeX.setTextColor(pal.sub);
-        closeX.setPadding((int) dp(12), (int) dp(2), (int) dp(6), (int) dp(2));
-        closeX.setOnClickListener(v -> closeNotificationPanel());
-        bar.addView(closeX);
-
-        android.widget.LinearLayout.LayoutParams barLp = new android.widget.LinearLayout.LayoutParams(
-                (int) Math.min(dp(640), root.getWidth() - dp(36)), ViewGroup.LayoutParams.WRAP_CONTENT);
-        overlay.addView(bar, barLp);
-
-        // Scrollable stack of iPhone notification cards
-        android.widget.ScrollView sv = new android.widget.ScrollView(this);
-        sv.setVerticalScrollBarEnabled(false);
-        notifListWrap = new android.widget.LinearLayout(this);
-        notifListWrap.setOrientation(android.widget.LinearLayout.VERTICAL);
-        notifListWrap.setOnClickListener(v -> closeNotificationPanel());
-        sv.addView(notifListWrap, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        android.widget.LinearLayout.LayoutParams svLp = new android.widget.LinearLayout.LayoutParams(
-                (int) Math.min(dp(640), root.getWidth() - dp(36)), 0, 1f);
-        overlay.addView(sv, svLp);
-
-        // Bottom iPhone home-indicator grabber pill
-        View grabber = new View(this);
-        GradientDrawable gbg = new GradientDrawable();
-        gbg.setColor(night ? 0x88FFFFFF : 0x66000000);
-        gbg.setCornerRadius(dp(3));
-        grabber.setBackground(gbg);
-        grabber.setOnClickListener(v -> closeNotificationPanel());
-        android.widget.LinearLayout.LayoutParams glp = new android.widget.LinearLayout.LayoutParams(
-                (int) dp(130), (int) dp(5));
-        glp.topMargin = (int) dp(10);
-        overlay.addView(grabber, glp);
-
-        notifPanel = overlay;
-        root.addView(overlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        renderNotificationList();
-    }
-
-    private void closeNotificationPanel() {
-        if (notifPanel == null) return;
-        try { root.removeView(notifPanel); } catch (Throwable ignored) {}
-        notifPanel = null;
-        notifListWrap = null;
-        notifClearBtn = null;
-    }
-
-    private View dimOverlay;
-    private void applyControlBrightness(float frac, boolean isNight) {
-        float clamped = Math.max(0.15f, Math.min(1f, frac));
-        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = clamped;
-        getWindow().setAttributes(lp);
-        if (isNight) Prefs.setFlt(this, Prefs.NIGHT_BRIGHTNESS, clamped);
-        boolean wroteSystem = false;
-        try {
-            if (android.provider.Settings.System.canWrite(this)) {
-                android.provider.Settings.System.putInt(getContentResolver(),
-                        android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
-                        android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
-                android.provider.Settings.System.putInt(getContentResolver(),
-                        android.provider.Settings.System.SCREEN_BRIGHTNESS, Math.round(clamped * 255f));
-                wroteSystem = true;
-            }
-        } catch (Throwable ignored) {}
-        // Visual software-dimmer fallback when hardware/system write isn't permitted (or on emulators)
-        if (root != null) {
-            if (!wroteSystem && clamped < 0.99f) {
-                if (dimOverlay == null) {
-                    dimOverlay = new View(this);
-                    dimOverlay.setClickable(false);
-                    dimOverlay.setFocusable(false);
-                    root.addView(dimOverlay, new FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                }
-                int alpha = Math.round((1f - clamped) * 0.72f * 255f);
-                dimOverlay.setBackgroundColor(android.graphics.Color.argb(alpha, 0, 0, 0));
-                dimOverlay.setVisibility(View.VISIBLE);
-                dimOverlay.bringToFront();
-                if (notifPanel != null) notifPanel.bringToFront();
-            } else if (dimOverlay != null) {
-                dimOverlay.setVisibility(View.GONE);
-            }
-        }
-    }
-
-    private android.widget.LinearLayout.LayoutParams ccBtnLp() {
-        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.leftMargin = (int) dp(4);
-        lp.rightMargin = (int) dp(4);
-        return lp;
-    }
-
-    private TextView ccQuickBtn(boolean night, ThemePalette pal, String label, boolean active, View.OnClickListener click) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextSize(12);
-        tv.setTextColor(active ? 0xFFFFFFFF : pal.fg);
-        tv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding((int) dp(4), (int) dp(9), (int) dp(4), (int) dp(9));
+        android.widget.LinearLayout pill = new android.widget.LinearLayout(this);
+        pill.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding((int) dp(14), (int) dp(8), (int) dp(10), (int) dp(8));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(active ? pal.accent : (night ? 0xFF3A3A3C : 0xFFE5E5EA));
-        bg.setCornerRadius(dp(14));
-        tv.setBackground(bg);
-        tv.setOnClickListener(click);
-        return tv;
-    }
+        bg.setColor(0xF01C1C1E);
+        bg.setCornerRadius(dp(22));
+        bg.setStroke((int) dp(1), state == BtCallMonitor.CALL_RINGING ? 0xFF34C759 : 0xFF0A84FF);
+        pill.setBackground(bg);
 
-    private void renderNotificationList() {
-        if (notifListWrap == null) return;
-        notifListWrap.removeAllViews();
-        ThemePalette pal = ThemePalette.of(this);
-        boolean night = pal.night;
-        int cardColor = night ? 0xD8242426 : 0xF2FFFFFF;
+        TextView label = new TextView(this);
+        label.setText((state == BtCallMonitor.CALL_RINGING ? "Incoming: " : "Call: ") + caller);
+        label.setTextSize(14);
+        label.setTextColor(0xFFFFFFFF);
+        label.setPadding(0, 0, (int) dp(12), 0);
+        pill.addView(label);
 
-        if (!MediaHub.hasPermission(this)) {
-            notifListWrap.addView(buildIosNotifCard(cardColor, pal, null, "CarLauncher", "now",
-                    "Allow Notification Access",
-                    "Tap here to show phone & app notifications in Notification Center.",
-                    false, () -> {
-                        closeNotificationPanel();
-                        try { startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")); }
-                        catch (Throwable ignored) {}
-                    }, null));
+        if (state == BtCallMonitor.CALL_RINGING) {
+            TextView ans = new TextView(this);
+            ans.setText("Answer");
+            ans.setTextSize(13);
+            ans.setTextColor(0xFFFFFFFF);
+            ans.setPadding((int) dp(12), (int) dp(6), (int) dp(12), (int) dp(6));
+            GradientDrawable abg = new GradientDrawable();
+            abg.setColor(0xFF34C759);
+            abg.setCornerRadius(dp(14));
+            ans.setBackground(abg);
+            ans.setOnClickListener(v -> { if (btMonitor != null) btMonitor.answerCall(); });
+            pill.addView(ans);
         }
 
-        java.util.List<MediaListenerService.NotifItem> items = MediaListenerService.active(this);
-        if (notifClearBtn != null) notifClearBtn.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
+        TextView end = new TextView(this);
+        end.setText(state == BtCallMonitor.CALL_RINGING ? "Reject" : "End");
+        end.setTextSize(13);
+        end.setTextColor(0xFFFFFFFF);
+        end.setPadding((int) dp(12), (int) dp(6), (int) dp(12), (int) dp(6));
+        GradientDrawable ebg = new GradientDrawable();
+        ebg.setColor(0xFFFF3B30);
+        ebg.setCornerRadius(dp(14));
+        end.setBackground(ebg);
+        android.widget.LinearLayout.LayoutParams elp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.leftMargin = (int) dp(8);
+        end.setOnClickListener(v -> { if (btMonitor != null) btMonitor.endCall(); });
+        pill.addView(end, elp);
 
-        if (items.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("No notifications");
-            empty.setTextSize(15);
-            empty.setTextColor(pal.sub);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, (int) dp(36), 0, (int) dp(36));
-            empty.setOnClickListener(v -> closeNotificationPanel());
-            notifListWrap.addView(empty);
-            return;
-        }
-
-        for (final MediaListenerService.NotifItem it : items) {
-            String ago = formatAgo(it.whenMs);
-            Runnable onTap = () -> {
-                closeNotificationPanel();
-                if (it.localAction != null) {
-                    it.localAction.run();
-                } else if (it.contentIntent != null) {
-                    try { it.contentIntent.send(); } catch (Throwable ignored) {}
-                }
-            };
-            Runnable onClear = it.clearable ? () -> {
-                MediaListenerService.dismiss(it.key);
-                renderNotificationList();
-            } : null;
-            notifListWrap.addView(buildIosNotifCard(cardColor, pal, it.icon, it.appName, ago,
-                    it.title, it.body, it.clearable, onTap, onClear));
-        }
-    }
-
-    private View buildIosNotifCard(int cardColor, ThemePalette pal, android.graphics.drawable.Drawable icon,
-                                   String appName, String timeText, String title, String body,
-                                   boolean clearable, Runnable onTap, Runnable onClear) {
-        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
-        card.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding((int) dp(14), (int) dp(12), (int) dp(14), (int) dp(12));
-        GradientDrawable cbg = new GradientDrawable();
-        cbg.setColor(cardColor);
-        cbg.setCornerRadius(dp(20));
-        card.setBackground(cbg);
-        android.widget.LinearLayout.LayoutParams clp = new android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.bottomMargin = (int) dp(10);
-        card.setLayoutParams(clp);
-        card.setOnClickListener(v -> { if (onTap != null) onTap.run(); });
-
-        android.widget.ImageView iv = new android.widget.ImageView(this);
-        if (icon != null) iv.setImageDrawable(icon);
-        else iv.setImageResource(R.mipmap.ic_launcher);
-        android.widget.LinearLayout.LayoutParams ilp = new android.widget.LinearLayout.LayoutParams(
-                (int) dp(36), (int) dp(36));
-        ilp.rightMargin = (int) dp(12);
-        card.addView(iv, ilp);
-
-        android.widget.LinearLayout col = new android.widget.LinearLayout(this);
-        col.setOrientation(android.widget.LinearLayout.VERTICAL);
-
-        android.widget.LinearLayout top = new android.widget.LinearLayout(this);
-        top.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView appTv = new TextView(this);
-        appTv.setText(appName == null ? "" : appName);
-        appTv.setTextSize(12);
-        appTv.setTextColor(pal.sub);
-        appTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        top.addView(appTv, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView tmTv = new TextView(this);
-        tmTv.setText(timeText);
-        tmTv.setTextSize(11);
-        tmTv.setTextColor(pal.sub);
-        top.addView(tmTv);
-
-        if (clearable && onClear != null) {
-            TextView x = new TextView(this);
-            x.setText("\u00D7");
-            x.setTextSize(15);
-            x.setTextColor(pal.sub);
-            x.setPadding((int) dp(10), 0, (int) dp(2), 0);
-            x.setOnClickListener(v -> onClear.run());
-            top.addView(x);
-        }
-        col.addView(top);
-
-        if (title != null && !title.isEmpty()) {
-            TextView tTv = new TextView(this);
-            tTv.setText(title);
-            tTv.setTextSize(14.5f);
-            tTv.setTextColor(pal.fg);
-            tTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-            tTv.setMaxLines(1);
-            tTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            col.addView(tTv);
-        }
-        if (body != null && !body.isEmpty()) {
-            TextView bTv = new TextView(this);
-            bTv.setText(body);
-            bTv.setTextSize(13f);
-            bTv.setTextColor(pal.fg);
-            bTv.setMaxLines(3);
-            bTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            col.addView(bTv);
-        }
-
-        card.addView(col, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        return card;
-    }
-
-    private static String formatAgo(long whenMs) {
-        if (whenMs <= 0) return "now";
-        long diffS = Math.max(0, (System.currentTimeMillis() - whenMs) / 1000);
-        if (diffS < 60) return "now";
-        long diffM = diffS / 60;
-        if (diffM < 60) return diffM + "m ago";
-        long diffH = diffM / 60;
-        if (diffH < 24) return diffH + "h ago";
-        return (diffH / 24) + "d ago";
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = (int) dp(12);
+        btCallBanner = pill;
+        root.addView(pill, lp);
+        pill.bringToFront();
     }
 }

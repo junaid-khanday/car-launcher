@@ -32,7 +32,7 @@ final class Apps {
     };
 
     private static final String[][] KEYWORDS = {
-            {"radio", "tuner", "fm", "am", "topway"},          // Radio
+            {"radio", "fmradio", "tuner", "com.tw.radio", "com.ts.radio", "com.syu.radio"}, // Radio
             {"music", "player", "media", "audiomusic"},        // Music
             {"bluetooth", "bt", "handsfree", "phone"},         // Bluetooth
             {"maps", "navigation", "navi", "amap", "baidu"},   // Maps
@@ -137,12 +137,14 @@ final class Apps {
         // 1) package name keyword match (in priority order)
         for (String key : pkgKeys) {
             for (AppItem a : apps) {
+                if (slot == RADIO && isCameraPkg(a)) continue;
                 if (a.pkg.toLowerCase().contains(key)) return fromComponent(c, a.pkg, a.activity);
             }
         }
         // 2) app label keyword match
         for (String key : pkgKeys) {
             for (AppItem a : apps) {
+                if (slot == RADIO && isCameraPkg(a)) continue;
                 if (a.label.toLowerCase().contains(key)) return fromComponent(c, a.pkg, a.activity);
             }
         }
@@ -166,6 +168,12 @@ final class Apps {
             default: break;
         }
         return null;
+    }
+
+    private static boolean isCameraPkg(AppItem a) {
+        String p = a.pkg.toLowerCase();
+        String l = a.label.toLowerCase();
+        return p.contains("camera") || l.contains("camera") || p.contains("dvr");
     }
 
     private static boolean canResolve(Context c, Intent i) {

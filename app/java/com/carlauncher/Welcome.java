@@ -96,6 +96,12 @@ final class Welcome {
                 playChime();
             }
         } else if (mode == TTS) {
+            final String rawPref = Prefs.str(c, Prefs.VOICE_MSG, DEFAULT_MSG);
+            final boolean isDefault = rawPref == null || rawPref.trim().isEmpty() || rawPref.trim().equals(DEFAULT_MSG);
+            if (isDefault) {
+                VoiceClips.enqueue(c, R.raw.v_welcome);
+                return;
+            }
             final String text = message(c);
             try {
                 if (tts == null) {
@@ -108,7 +114,7 @@ final class Welcome {
                     pendingTtsText = text;
                 }
             } catch (Exception ignored) {
-                playChime();
+                VoiceClips.enqueue(c, R.raw.v_welcome);
             }
         }
     }
@@ -197,7 +203,7 @@ final class Welcome {
         int res = tts.speak(text, TextToSpeech.QUEUE_FLUSH, b, "welcome_" + System.currentTimeMillis());
         if (res != TextToSpeech.SUCCESS) {
             statusSummary = "TTS speak failed (" + res + ")";
-            playChime();
+            VoiceClips.enqueue(c, R.raw.v_welcome);
         }
     }
 

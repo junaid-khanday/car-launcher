@@ -162,6 +162,11 @@ final class NavVoice {
     synchronized void announceQueued(String text) {
         if (text == null || text.trim().isEmpty()) return;
         android.util.Log.d("CarVoice", "announceQueued: " + text);
+        int clip = VoiceClips.matchResId(text);
+        if (clip != 0) {
+            VoiceClips.enqueue(ctx, clip);
+            return;
+        }
         ensureTts();
         if (!ttsReady || tts == null) {
             pendingUrgentText = text;
@@ -180,6 +185,12 @@ final class NavVoice {
         if (text == null || text.trim().isEmpty()) return;
         long now = System.currentTimeMillis();
         if (!urgent && now - lastSpeakMs < 3500) return;
+        int clip = VoiceClips.matchResId(text);
+        if (clip != 0) {
+            lastSpeakMs = now;
+            VoiceClips.enqueue(ctx, clip);
+            return;
+        }
         ensureTts();
         if (!ttsReady || tts == null) {
             if (urgent) pendingUrgentText = text;

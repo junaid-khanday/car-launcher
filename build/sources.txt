@@ -26,6 +26,7 @@ D:\car-launcher\app\java\com\carlauncher\Shortcuts.java
 D:\car-launcher\app\java\com\carlauncher\ThemePalette.java
 D:\car-launcher\app\java\com\carlauncher\TripTracker.java
 D:\car-launcher\app\java\com\carlauncher\VehicleBridge.java
+D:\car-launcher\app\java\com\carlauncher\VoiceClips.java
 D:\car-launcher\app\java\com\carlauncher\WeatherClient.java
 D:\car-launcher\app\java\com\carlauncher\Welcome.java
 D:\car-launcher\build\gen\com\carlauncher\R.java

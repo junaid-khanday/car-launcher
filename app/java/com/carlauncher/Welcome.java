@@ -35,13 +35,15 @@ final class Welcome {
 
     private static boolean heard;
     private static TextToSpeech tts;
+    private static volatile boolean ttsReady;
+    private static volatile String pendingTtsText;
     private static MediaPlayer player;
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     private Welcome() {}
 
     static File file(Context c) { return new File(c.getFilesDir(), "welcome_audio"); }
-    static int choice(Context c) { return Prefs.integer(c, Prefs.VOICE, OFF); }
+    static int choice(Context c) { return Prefs.integer(c, Prefs.VOICE, TTS); }
     static int waitSeconds(Context c) { return Prefs.integer(c, Prefs.VOICE_WAIT, 4); }
     static boolean everyStart(Context c) { return Prefs.bool(c, Prefs.VOICE_EVERY, true); }
     static String message(Context c) {
@@ -57,6 +59,8 @@ final class Welcome {
             default: return OFF_TEXT;
         }
     }
+
+    static void resetHeard() { heard = false; }
 
     static void maybe(final Context c) {
         if (heard || choice(c) == OFF) return;
@@ -95,18 +99,40 @@ final class Welcome {
             final String text = message(c);
             try {
                 if (tts == null) {
+                    ttsReady = false;
+                    pendingTtsText = text;
                     tts = new TextToSpeech(c.getApplicationContext(), status -> {
-                        if (status == TextToSpeech.SUCCESS) {
-                            tts.setLanguage(Locale.getDefault());
-                            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "welcome");
+                        if (status == TextToSpeech.SUCCESS && tts != null) {
+                            try {
+                                tts.setLanguage(Locale.getDefault());
+                                if (android.os.Build.VERSION.SDK_INT >= 21) {
+                                    tts.setAudioAttributes(new AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build());
+                                }
+                                ttsReady = true;
+                                String p = pendingTtsText;
+                                pendingTtsText = null;
+                                if (p != null) speakTts(p);
+                            } catch (Throwable ignored) {}
                         }
                     });
+                } else if (ttsReady) {
+                    speakTts(text);
                 } else {
-                    tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "welcome");
+                    pendingTtsText = text;
                 }
             } catch (Exception ignored) {
             }
         }
+    }
+
+    private static void speakTts(String text) {
+        if (tts == null || !ttsReady || text == null) return;
+        android.os.Bundle b = new android.os.Bundle();
+        b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC);
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, b, "welcome");
     }
 
     /** Synthesizes a gentle, warm two-note automotive start-up chime (no bundled copyrighted audio). */
@@ -132,12 +158,12 @@ final class Welcome {
                         s += env2 * (0.65 * Math.sin(2 * Math.PI * 493.88 * t2)
                                 + 0.18 * Math.sin(2 * Math.PI * 987.77 * t2));
                     }
-                    pcm[i] = (short) Math.max(-32767, Math.min(32767, s * 14000));
+                    pcm[i] = (short) Math.max(-32767, Math.min(32767, s * 22000));
                 }
                 AudioTrack track = new AudioTrack.Builder()
                         .setAudioAttributes(new AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                                 .build())
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)

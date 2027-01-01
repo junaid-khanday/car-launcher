@@ -42,6 +42,10 @@ public final class FloatingBackService extends Service {
         @Override public void onReceive(Context c, Intent intent) {
             if (intent == null) return;
             String act = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                Welcome.resetHeard();
+                return;
+            }
             if (Intent.ACTION_SCREEN_ON.equals(act)
                     || Intent.ACTION_USER_PRESENT.equals(act)
                     || Intent.ACTION_POWER_CONNECTED.equals(act)
@@ -54,6 +58,7 @@ public final class FloatingBackService extends Service {
                 if (Prefs.bool(c, Prefs.OPEN_AT_START, true)) {
                     BootReceiver.scheduleBringHome(c);
                 }
+                Welcome.maybe(c);
             }
         }
     };

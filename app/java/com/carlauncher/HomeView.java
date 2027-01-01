@@ -614,6 +614,18 @@ final class HomeView extends View {
         if (!hideWxIcon) drawWeatherIcon(cv, wx.code, wIconCx, wxCardRect.centerY(), wIconSz, accent);
         float wTextX = hideWxIcon ? (wxMidX + dp(18)) : (wIconCx + wIconSz * 0.72f);
         float wTextMax = wxCardRect.right - dp(12) - wTextX;
+
+        // Location name in top-right corner of weather card
+        String place = (wx.place == null) ? "" : wx.place.trim();
+        if (!place.isEmpty()) {
+            text.setTextAlign(Paint.Align.RIGHT);
+            text.setTypeface(medFace);
+            text.setTextSize(Math.max(dp(9), Math.min(dp(12), wxH * 0.10f)));
+            text.setColor(sub);
+            drawEllipsisRight(cv, place, wxCardRect.right - dp(12), wxCardRect.top + dp(14), wxCardRect.right - wxMidX - dp(20));
+            text.setTextAlign(Paint.Align.LEFT);
+        }
+
         text.setTypeface(boldFace);
         text.setTextSize(Math.max(dp(22), Math.min(dp(36), wxH * 0.32f)));
         text.setColor(fg);
@@ -1547,6 +1559,14 @@ final class HomeView extends View {
         float lim = maxW - text.measureText("…");
         int len = text.breakText(s, true, Math.max(0, lim), null);
         cv.drawText(s.substring(0, len) + "…", x, y, text);
+    }
+
+    private void drawEllipsisRight(Canvas cv, String s, float right, float y, float maxW) {
+        if (s == null || s.isEmpty() || maxW <= 4) return;
+        if (text.measureText(s) <= maxW) { cv.drawText(s, right, y, text); return; }
+        float lim = maxW - text.measureText("…");
+        int len = text.breakText(s, true, Math.max(0, lim), null);
+        cv.drawText(s.substring(0, len) + "…", right, y, text);
     }
 
     private void drawEllipsisCentered(Canvas cv, String s, float cx, float y, float maxW) {

@@ -266,10 +266,20 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus && videoOpen && videoWeb != null && !videoIsLocal && !isFinishing()) {
-            markVideoSystemTransition();
-            videoWeb.resumeTimers();
-            scheduleBgResumeBurst();
+        if (videoOpen && videoWeb != null && !videoIsLocal && !isFinishing()) {
+            if (!hasFocus) {
+                markVideoSystemTransition();
+                videoWeb.resumeTimers();
+                scheduleBgResumeBurst();
+            } else {
+                // Returning from reverse camera / system overlay: restore and resume playback.
+                moveVideoToBgOverlay(false);
+                videoWeb.onResume();
+                videoWeb.resumeTimers();
+                syncVideoOverlay();
+                scheduleBgResumeBurst();
+                uiHandler.postDelayed(this::scheduleResumeBurst, 1200);
+            }
         }
     }
 
@@ -959,7 +969,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     private void markVideoSystemTransition() {
         if (videoIsLocal || videoWeb == null || !videoOpen) return;
-        videoWeb.evaluateJavascript("window.__clSysBgAt=Date.now();", null);
+        videoWeb.evaluateJavascript(
+                "window.__clSysBgAt=Date.now();" +
+                "try{var v=document.querySelector('video'); if(v && (!v.paused || window.__clWantPlay)) window.__clWantPlay=true;}catch(e){}",
+                null);
     }
 
     private void resumeWebVideoIfWanted() {

@@ -32,6 +32,7 @@ final class Prefs {
     static final String WX_CODE = "wx_code";
     static final String WX_WIND = "wx_wind";
     static final String WX_AQI_NUM = "wx_aqi_num";
+    static final String WX_PLACE = "wx_place";
     static final String PARKING_START = "parking_start";
     static final String DIST_TOTAL_M = "dist_total_m";
     static final String DIST_DAY_PREFIX = "dist_day_";

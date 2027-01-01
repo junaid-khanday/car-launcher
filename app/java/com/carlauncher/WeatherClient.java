@@ -10,7 +10,9 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /**
  * Weather, air quality and driving alerts from Open-Meteo (no API key, no ads, no telemetry).
@@ -25,6 +27,7 @@ final class WeatherClient {
         String aqi = "";
         String wind = "";
         String alert = "";
+        String place = "";
         int code = -1;
         int aqiNum = -1;
         int envType = ENV_OPEN;
@@ -52,6 +55,7 @@ final class WeatherClient {
         i.aqi = Prefs.str(c, Prefs.WX_AQI, "");
         i.wind = Prefs.str(c, Prefs.WX_WIND, "");
         i.alert = Prefs.str(c, Prefs.WX_ALERT, "");
+        i.place = Prefs.str(c, Prefs.WX_PLACE, "");
         i.code = Prefs.integer(c, Prefs.WX_CODE, -1);
         i.aqiNum = Prefs.integer(c, Prefs.WX_AQI_NUM, -1);
         i.envType = Prefs.integer(c, Prefs.WX_ENV, ENV_OPEN);
@@ -67,15 +71,18 @@ final class WeatherClient {
 
     void refresh(double lat, double lon, boolean force) {
         long now = System.currentTimeMillis();
-        boolean movedFar = !Double.isNaN(lastLat) && !Double.isNaN(lastLon)
-                && (Math.abs(lat - lastLat) > 0.005 || Math.abs(lon - lastLon) > 0.005);
-        if (!force && !movedFar && now - Prefs.lng(c, Prefs.WX_TIME, 0) < CACHE_MS) return;
-        if (now - lastRequest < 5 * 60 * 1000 && !force && !movedFar) return;
+        boolean moved = !Double.isNaN(lastLat) && !Double.isNaN(lastLon)
+                && (Math.abs(lat - lastLat) > 0.0015 || Math.abs(lon - lastLon) > 0.0015); // ~170m
+        boolean hasCachedPlace = !Prefs.str(c, Prefs.WX_PLACE, "").isEmpty();
+        if (!force && !moved && now - Prefs.lng(c, Prefs.WX_TIME, 0) < CACHE_MS) return;
+        if (now - lastRequest < 5 * 60 * 1000 && !force && !moved) return;
         lastRequest = now;
         lastLat = lat;
         lastLon = lon;
         final double la = Math.round(lat * 100000.0) / 100000.0; // ~1 m precise GPS
         final double lo = Math.round(lon * 100000.0) / 100000.0;
+        // Refresh place name whenever weather refreshes for a new/forced location.
+        final boolean needPlace = force || moved || !hasCachedPlace;
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -85,6 +92,12 @@ final class WeatherClient {
                             + "&longitude=" + lo + "&current=us_aqi,pm2_5,pm10&timezone=auto");
                     Info i = parse(new JSONObject(fx), new JSONObject(aq));
                     i.envType = fetchEnvType(la, lo, Prefs.integer(c, Prefs.WX_ENV, ENV_OPEN));
+                    String place = Prefs.str(c, Prefs.WX_PLACE, "");
+                    if (needPlace) {
+                        String p = fetchPlaceName(la, lo);
+                        if (p != null && !p.isEmpty()) place = p;
+                    }
+                    i.place = place;
                     Prefs.setFlt(c, Prefs.WX_LAT, (float) la);
                     Prefs.setFlt(c, Prefs.WX_LON, (float) lo);
                     Prefs.setStr(c, Prefs.WX_TEXT, i.text);
@@ -92,6 +105,7 @@ final class WeatherClient {
                     Prefs.setStr(c, Prefs.WX_AQI, i.aqi);
                     Prefs.setStr(c, Prefs.WX_WIND, i.wind);
                     Prefs.setStr(c, Prefs.WX_ALERT, i.alert);
+                    Prefs.setStr(c, Prefs.WX_PLACE, i.place);
                     Prefs.setInt(c, Prefs.WX_CODE, i.code);
                     Prefs.setInt(c, Prefs.WX_AQI_NUM, i.aqiNum);
                     Prefs.setInt(c, Prefs.WX_ENV, i.envType);
@@ -110,6 +124,8 @@ final class WeatherClient {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(4000);
         conn.setReadTimeout(4000);
+        conn.setRequestProperty("User-Agent", "CarLauncher/1.0 (weather location; Android)");
+        conn.setRequestProperty("Accept", "application/json");
         try {
             if (conn.getResponseCode() != 200) throw new IllegalStateException("HTTP " + conn.getResponseCode());
             BufferedReader r = new BufferedReader(
@@ -168,6 +184,48 @@ final class WeatherClient {
         if (code >= 85 && code <= 86) return "Snow showers";
         if (code >= 95) return "Thunderstorm";
         return "Cloudy";
+    }
+
+    /** Reverse-geocodes coordinates to a short place name (best effort, offline-safe). */
+    private static String fetchPlaceName(double lat, double lon) {
+        try {
+            // zoom=16 gives a more local name (village/neighbourhood) than zoom=14.
+            String url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=" + lat
+                    + "&lon=" + lon + "&zoom=16&addressdetails=1&accept-language=en";
+            String json = get(url);
+            JSONObject root = new JSONObject(json);
+            JSONObject addr = root.optJSONObject("address");
+            if (addr != null) {
+                // Prefer the most local name first so the card shows the immediate area.
+                String name = firstNonEmpty(addr,
+                        "hamlet", "village", "neighbourhood", "quarter", "suburb", "locality",
+                        "city_district", "town", "city", "municipality", "county", "state_district", "state");
+                if (name == null || name.isEmpty()) name = firstNonEmpty(addr, "road", "amenity", "building");
+                if (name == null || name.isEmpty()) name = root.optString("name", "");
+                if (name != null) {
+                    name = name.trim();
+                    if (name.length() > 28) name = name.substring(0, 28).trim();
+                    return name;
+                }
+            }
+            String dn = root.optString("display_name", "");
+            if (!dn.isEmpty()) {
+                int comma = dn.indexOf(',');
+                String shortName = comma > 0 ? dn.substring(0, comma).trim() : dn.trim();
+                if (shortName.length() > 28) shortName = shortName.substring(0, 28).trim();
+                return shortName;
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private static String firstNonEmpty(JSONObject o, String... keys) {
+        for (String k : keys) {
+            if (o == null) return "";
+            String v = o.optString(k, "").trim();
+            if (!v.isEmpty()) return v;
+        }
+        return "";
     }
 
     /** Queries OpenStreetMap Overpass around (lat, lon) to detect trees/forest, city buildings, or highway. */

@@ -70,10 +70,6 @@ final class NavVoice {
         this.listener = listener;
     }
 
-    private final java.util.Queue<java.io.File> wavQueue = new java.util.ArrayDeque<>();
-    private android.media.MediaPlayer wavPlayer;
-    private int wavSeq = 0;
-
     private synchronized void ensureTts() {
         if (tts != null || ttsReady) return;
         initTtsEngine(null, 0);
@@ -90,34 +86,50 @@ final class NavVoice {
                             loc = Locale.US;
                             if (tts.isLanguageAvailable(loc) < TextToSpeech.LANG_AVAILABLE) loc = Locale.ENGLISH;
                         }
-                        tts.setLanguage(loc);
+                        int lr = tts.setLanguage(loc);
+                        if (lr < 0) {
+                            try { if (tts != null) tts.shutdown(); } catch (Throwable ignored) {}
+                            tts = null;
+                            ttsReady = false;
+                            if (engines != null && idx + 1 < engines.size()) {
+                                initTtsEngine(engines, idx + 1);
+                            }
+                            return;
+                        }
                         tts.setSpeechRate(1.02f);
                         if (android.os.Build.VERSION.SDK_INT >= 21) {
                             tts.setAudioAttributes(new AudioAttributes.Builder()
                                     .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                     .build());
                         }
                         tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
                             @Override public void onStart(String utteranceId) {}
-                            @Override public void onDone(String utteranceId) {
-                                if (utteranceId != null && utteranceId.startsWith("nv_")) {
-                                    java.io.File f = new java.io.File(ctx.getCacheDir(), utteranceId + ".wav");
-                                    main.post(() -> enqueueWav(f));
-                                }
+                            @Override public void onDone(String utteranceId) {}
+                            @Override public void onError(String utteranceId) {
+                                android.util.Log.w("CarVoice", "TTS onError for " + utteranceId);
                             }
-                            @Override public void onError(String utteranceId) {}
                         });
                         ttsReady = true;
                         String q = pendingUrgentText;
                         pendingUrgentText = null;
-                        if (q != null) speak(q, true);
+                        if (q != null) announceQueued(q);
                     } catch (Throwable ignored) {}
                 } else {
                     try { if (tts != null) tts.shutdown(); } catch (Throwable ignored) {}
                     tts = null;
                     ttsReady = false;
-                    if (engines != null && idx + 1 < engines.size()) {
+                    if (engines == null) {
+                        try {
+                            TextToSpeech probe = new TextToSpeech(ctx, s -> {});
+                            java.util.List<TextToSpeech.EngineInfo> list = probe.getEngines();
+                            try { probe.shutdown(); } catch (Throwable ignored) {}
+                            if (list != null && !list.isEmpty()) {
+                                initTtsEngine(list, 0);
+                                return;
+                            }
+                        } catch (Throwable ignored) {}
+                    } else if (idx + 1 < engines.size()) {
                         initTtsEngine(engines, idx + 1);
                     }
                 }
@@ -125,47 +137,6 @@ final class NavVoice {
             tts = enginePkg != null ? new TextToSpeech(ctx, onInit, enginePkg) : new TextToSpeech(ctx, onInit);
         } catch (Throwable ignored) {
             tts = null;
-        }
-    }
-
-    private void enqueueWav(java.io.File f) {
-        if (f == null || !f.exists() || f.length() < 64) return;
-        wavQueue.offer(f);
-        if (wavPlayer == null) playNextWav();
-    }
-
-    private void playNextWav() {
-        java.io.File f = wavQueue.poll();
-        if (f == null) return;
-        try {
-            requestDuckFocus();
-            android.media.MediaPlayer mp = new android.media.MediaPlayer();
-            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                mp.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build());
-            }
-            mp.setDataSource(f.getAbsolutePath());
-            mp.setOnCompletionListener(p -> {
-                try { p.release(); } catch (Throwable ignored) {}
-                try { f.delete(); } catch (Throwable ignored) {}
-                wavPlayer = null;
-                playNextWav();
-            });
-            mp.setOnErrorListener((p, w, e) -> {
-                try { p.release(); } catch (Throwable ignored) {}
-                try { f.delete(); } catch (Throwable ignored) {}
-                wavPlayer = null;
-                playNextWav();
-                return true;
-            });
-            wavPlayer = mp;
-            mp.prepare();
-            mp.start();
-        } catch (Throwable ignored) {
-            wavPlayer = null;
-            playNextWav();
         }
     }
 
@@ -197,16 +168,11 @@ final class NavVoice {
             return;
         }
         try {
-            String id = "nv_" + (++wavSeq);
-            java.io.File out = new java.io.File(ctx.getCacheDir(), id + ".wav");
-            int res = tts.synthesizeToFile(text, new Bundle(), out, id);
-            if (res != TextToSpeech.SUCCESS) {
-                requestDuckFocus();
-                Bundle b = new Bundle();
-                b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM,
-                        String.valueOf(android.media.AudioManager.STREAM_MUSIC));
-                tts.speak(text, TextToSpeech.QUEUE_ADD, b, "nav_" + System.currentTimeMillis());
-            }
+            requestDuckFocus();
+            Bundle b = new Bundle();
+            b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM,
+                    String.valueOf(android.media.AudioManager.STREAM_MUSIC));
+            tts.speak(text, TextToSpeech.QUEUE_ADD, b, "nav_" + System.currentTimeMillis());
         } catch (Throwable ignored) {}
     }
 
@@ -221,17 +187,12 @@ final class NavVoice {
         }
         lastSpeakMs = now;
         try {
-            String id = "nv_" + (++wavSeq);
-            java.io.File out = new java.io.File(ctx.getCacheDir(), id + ".wav");
-            int res = tts.synthesizeToFile(text, new Bundle(), out, id);
-            if (res != TextToSpeech.SUCCESS) {
-                requestDuckFocus();
-                Bundle b = new Bundle();
-                b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM,
-                        String.valueOf(android.media.AudioManager.STREAM_MUSIC));
-                tts.speak(text, urgent ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
-                        b, "nav_" + now);
-            }
+            requestDuckFocus();
+            Bundle b = new Bundle();
+            b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM,
+                    String.valueOf(android.media.AudioManager.STREAM_MUSIC));
+            tts.speak(text, urgent ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
+                    b, "nav_" + now);
         } catch (Throwable ignored) {}
     }
 

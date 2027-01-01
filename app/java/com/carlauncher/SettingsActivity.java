@@ -210,8 +210,14 @@ public final class SettingsActivity extends Activity {
         row("Welcome sound", "Played each time the display starts", Welcome.label(Welcome.choice(this)), v -> chooseVoice());
         row("Preview / test sound", "Hear the selected greeting now", "Play", v -> {
             Welcome.preview(this);
-            Toast.makeText(this, "Playing " + Welcome.label(
-                    Welcome.choice(this) == Welcome.OFF ? Welcome.CHIME : Welcome.choice(this)), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "TTS: " + Welcome.ttsStatusSummary(), Toast.LENGTH_LONG).show();
+        });
+        row("System TTS settings", "Select or download offline voice engine", Welcome.ttsStatusSummary(), v -> {
+            try { startActivity(new Intent("com.android.settings.TTS_SETTINGS")); }
+            catch (Throwable ignored) {
+                try { startActivity(new Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)); }
+                catch (Throwable ignored2) {}
+            }
         });
         row("Greeting text", "Spoken when set to Display voice", shortMsg(Welcome.message(this)), v -> promptVoiceMessage());
         row("Choose sound file", Welcome.file(this).exists() ? "Custom audio saved" : "Pick MP3 / WAV / M4A",

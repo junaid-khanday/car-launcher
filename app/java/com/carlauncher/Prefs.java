@@ -79,6 +79,9 @@ final class Prefs {
     static final String SETUP_DONE = "setup_done";
     static final String SETUP_SEEN = "setup_seen";
     static final String HOME_PROMPT_SKIP = "home_prompt_skip";
+    static final String WX_ENV = "wx_env";
+    static final String AUTO_SPEED_LIMIT = "auto_speed_limit";
+    static final String ROAD_SPEED_LIMIT = "road_speed_limit";
     static final String CRASH = "crash";
     static final String CRASH_AT = "crash_at";
 
@@ -98,6 +101,14 @@ final class Prefs {
     static void setLng(Context c, String key, long val) { sp(c).edit().putLong(key, val).apply(); }
     static float flt(Context c, String key, float def) { return sp(c).getFloat(key, def); }
     static void setFlt(Context c, String key, float val) { sp(c).edit().putFloat(key, val).apply(); }
+
+    static int effectiveSpeedLimit(Context c) {
+        if (bool(c, AUTO_SPEED_LIMIT, true)) {
+            int road = integer(c, ROAD_SPEED_LIMIT, 0);
+            if (road > 0) return road;
+        }
+        return integer(c, SPEED_LIMIT, 0);
+    }
 
     static String tileOverride(Context c, int slot) { return str(c, TILE + slot, ""); }
     static void tileOverride(Context c, int slot, String value) {

@@ -247,9 +247,16 @@ public final class SettingsActivity extends Activity {
             Prefs.setStr(this, Prefs.UNITS, "kmh".equals(Prefs.str(this, Prefs.UNITS, "kmh")) ? "mph" : "kmh");
             rebuild();
         });
+        boolean autoLimit = Prefs.bool(this, Prefs.AUTO_SPEED_LIMIT, true);
+        int roadLim = Prefs.integer(this, Prefs.ROAD_SPEED_LIMIT, 0);
+        row("Auto road speed limit", "Fetch speed limit from your current GPS road",
+                autoLimit ? (roadLim > 0 ? "On (" + roadLim + " km/h)" : "On (auto)") : "Off", v -> {
+            Prefs.setBool(this, Prefs.AUTO_SPEED_LIMIT, !autoLimit);
+            rebuild();
+        });
         final int[] limits = {0, 30, 40, 50, 60, 80, 100, 120, 140};
         int curLimit = Prefs.integer(this, Prefs.SPEED_LIMIT, 0);
-        row("Speed limit warning", "Speed turns red above this limit",
+        row("Manual speed limit", "Used when Auto is off or road data is unavailable",
                 curLimit == 0 ? "Off" : curLimit + " km/h", v -> {
             int next = limits[0];
             for (int i = 0; i < limits.length; i++) if (limits[i] == curLimit) next = limits[(i + 1) % limits.length];

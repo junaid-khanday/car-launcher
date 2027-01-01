@@ -6,9 +6,12 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -64,6 +67,7 @@ final class HomeView extends View {
         void openSettingsSection(String section);
         void beginPickGeo(String prefKey, String label);
         void openNotificationPanel();
+        void speakWeather(String msg);
     }
 
     private static final int HIT_GAUGE = 1,
@@ -151,6 +155,9 @@ final class HomeView extends View {
     private float brightness = 1f;
     private WeatherClient.Info wx = new WeatherClient.Info();
     private boolean introShown;
+    private boolean wxSpeakPending = true;
+    private boolean wxFromTap = false;
+    private String lastWxSpokenKey = "";
     private int pressed = -1;
     private int longPressTarget = -1;
     private float touchX, downY;
@@ -208,7 +215,11 @@ final class HomeView extends View {
             }
         });
         this.weather = Prefs.internetAvailable(c) ? new WeatherClient(c, new WeatherClient.Callback() {
-            @Override public void onWeather(WeatherClient.Info info) { wx = info; invalidate(); }
+            @Override public void onWeather(WeatherClient.Info info) {
+                wx = info;
+                invalidate();
+                maybeSpeakWeather(info);
+            }
         }) : null;
 
         for (int i = 0; i < 3; i++) mediaBtnRects[i] = new RectF();
@@ -462,7 +473,7 @@ final class HomeView extends View {
         String shape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
         int carColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFFF3B30);
         boolean mph = "mph".equals(Prefs.str(c, Prefs.UNITS, "kmh"));
-        gauge.draw(cv, gaugeRect, trip.displaySpeedKmh(), Prefs.integer(c, Prefs.SPEED_LIMIT, 0),
+        gauge.draw(cv, gaugeRect, trip.displaySpeedKmh(), Prefs.effectiveSpeedLimit(c),
                 mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn,
                 actions.isRouteActive(), actions.bearingDeg(), vehicle.state().gear);
     }
@@ -472,7 +483,7 @@ final class HomeView extends View {
         float availH = h - gap * 3;
         float mapH = availH * 0.36f;
         float dtH  = availH * 0.17f;
-        float wxH  = availH * 0.17f;
+        float wxH  = availH * 0.31f;
         float utilH = availH - mapH - dtH - wxH;
 
         // 1. Map / Work / Home
@@ -556,24 +567,26 @@ final class HomeView extends View {
         text.setColor(sub);
         drawEllipsis(cv, dateStr, dtRightX, dateTimeCardRect.top + dtH * 0.74f, dtRightMax);
 
-        // 3. AQI & Weather card (compact)
+        // 3. AQI & Weather card (expanded, with real-world weather & AQI atmosphere scene)
         float wy = dateTimeCardRect.bottom + gap;
         wxCardRect.set(x, wy, x + w, wy + wxH);
         drawRound(cv, wxCardRect, dp(22), pressed == HIT_AQI_WX ? pressBg : card);
 
-        // Colored AQI stripe on left edge (clipped inside rounded rect)
         int aqiVal = wx.aqiNum;
         int aqiColor = aqiColor(aqiVal);
+        float wxMidX = wxCardRect.left + wxCardRect.width() * 0.48f;
         cv.save();
         path.reset();
         path.addRoundRect(wxCardRect, dp(22), dp(22), Path.Direction.CW);
         cv.clipPath(path);
+        drawAqiBackdrop(cv, wxCardRect.left, wxCardRect.top, wxMidX, wxCardRect.bottom, aqiVal, aqiColor);
+        drawWeatherBackdrop(cv, wxMidX, wxCardRect.top, wxCardRect.right, wxCardRect.bottom, wx.code, wx.envType);
+        paint.setStyle(Paint.Style.FILL);
         paint.setColor(aqiColor);
         cv.drawRect(wxCardRect.left, wxCardRect.top, wxCardRect.left + dp(8), wxCardRect.bottom, paint);
         cv.restore();
 
         // Vertical divider
-        float wxMidX = wxCardRect.left + wxCardRect.width() * 0.48f;
         paint.setColor(divider);
         paint.setStrokeWidth(dp(1));
         cv.drawLine(wxMidX, wxCardRect.top + dp(12), wxMidX, wxCardRect.bottom - dp(12), paint);
@@ -581,57 +594,232 @@ final class HomeView extends View {
         // Left: AQI
         text.setTextAlign(Paint.Align.LEFT);
         text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(22), Math.min(dp(34), wxH * 0.42f)));
+        text.setTextSize(Math.max(dp(24), Math.min(dp(40), wxH * 0.34f)));
         text.setColor(fg);
         String aqiStr = aqiVal >= 0 ? String.valueOf(aqiVal) : "--";
-        cv.drawText(aqiStr, wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.54f, text);
+        cv.drawText(aqiStr, wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.52f, text);
         text.setTypeface(medFace);
-        text.setTextSize(Math.max(dp(10), Math.min(dp(13), wxH * 0.15f)));
+        text.setTextSize(Math.max(dp(11), Math.min(dp(14), wxH * 0.12f)));
         text.setColor(sub);
-        drawEllipsis(cv, aqiLabel(aqiVal), wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.79f,
+        drawEllipsis(cv, aqiLabel(aqiVal), wxCardRect.left + dp(20), wxCardRect.top + wxH * 0.74f,
                 wxMidX - wxCardRect.left - dp(26));
 
-        // Right: Weather icon + Temp + Description
-        float wIconSz = Math.min(dp(30), wxH * 0.36f);
-        float wIconCx = wxMidX + dp(26);
-        drawWeatherIcon(cv, wx.code, wIconCx, wxCardRect.centerY(), wIconSz, accent);
-        float wTextX = wIconCx + wIconSz * 0.70f;
+        // Right: Weather icon (skip 3-bar fog icon) + Temp + Description
+        boolean hideWxIcon = (wx.code == 45 || wx.code == 48);
+        float wIconSz = Math.min(dp(34), wxH * 0.30f);
+        float wIconCx = wxMidX + dp(28);
+        if (!hideWxIcon) drawWeatherIcon(cv, wx.code, wIconCx, wxCardRect.centerY(), wIconSz, accent);
+        float wTextX = hideWxIcon ? (wxMidX + dp(18)) : (wIconCx + wIconSz * 0.72f);
         float wTextMax = wxCardRect.right - dp(12) - wTextX;
         text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(20), Math.min(dp(32), wxH * 0.40f)));
+        text.setTextSize(Math.max(dp(22), Math.min(dp(36), wxH * 0.32f)));
         text.setColor(fg);
-        cv.drawText(wx.temp.isEmpty() ? "--°" : wx.temp, wTextX, wxCardRect.top + wxH * 0.53f, text);
+        cv.drawText(wx.temp.isEmpty() ? "--°" : wx.temp, wTextX, wxCardRect.top + wxH * 0.51f, text);
         text.setTypeface(medFace);
-        text.setTextSize(Math.max(dp(10), Math.min(dp(13), wxH * 0.15f)));
+        text.setTextSize(Math.max(dp(11), Math.min(dp(14), wxH * 0.12f)));
         text.setColor(wx.alert.isEmpty() ? sub : warn);
         String wxDesc = !wx.alert.isEmpty() ? wx.alert : (wx.text.isEmpty() ? "No weather" : wx.text);
-        drawEllipsis(cv, wxDesc, wTextX, wxCardRect.top + wxH * 0.79f, wTextMax);
+        drawEllipsis(cv, wxDesc, wTextX, wxCardRect.top + wxH * 0.74f, wTextMax);
 
-        // 4. Utility card (compact Parking timer + Fuel station)
+        // 4. Utility card (Fuel station only — Parking timer removed)
         float uy = wxCardRect.bottom + gap;
         utilCardRect.set(x, uy, x + w, uy + utilH);
-        drawRound(cv, utilCardRect, dp(22), card);
-        float uMidY = utilCardRect.centerY();
-        utilTopRect.set(x, uy, x + w, uMidY);
-        utilBotRect.set(x, uMidY, x + w, utilCardRect.bottom);
+        drawRound(cv, utilCardRect, dp(22), pressed == HIT_UTIL_BOT ? pressBg : card);
+        utilTopRect.setEmpty();
+        utilBotRect.set(utilCardRect);
+        drawUtilRow(cv, utilBotRect, "Fuel station", "Nearest on the map", fg, sub, accent, 1);
+    }
 
-        if (pressed == HIT_UTIL_TOP) drawRoundTop(cv, utilTopRect, dp(22), pressBg);
-        if (pressed == HIT_UTIL_BOT) drawRoundBottom(cv, utilBotRect, dp(22), pressBg);
-
-        paint.setColor(divider);
-        paint.setStrokeWidth(dp(1));
-        cv.drawLine(utilCardRect.left + dp(16), uMidY, utilCardRect.right - dp(16), uMidY, paint);
-
-        boolean driving = trip.speedKmh() > 2f;
-        if (driving) {
-            drawUtilRow(cv, utilTopRect, "Fuel station", "Nearest on the map", fg, sub, accent, 1);
-            drawUtilRow(cv, utilBotRect, "Parking", "Nearest on the map", fg, sub, accent, 2);
-        } else {
-            long parkStart = Prefs.lng(c, Prefs.PARKING_START, 0);
-            String pSub = parkStart > 0 ? formatElapsed(System.currentTimeMillis() - parkStart) + "  ·  tap to stop" : "Tap to start";
-            drawUtilRow(cv, utilTopRect, "Parking timer", pSub, fg, parkStart > 0 ? accent : sub, accent, 0);
-            drawUtilRow(cv, utilBotRect, "Fuel station", "Nearest on the map", fg, sub, accent, 1);
+    private void drawAqiBackdrop(Canvas cv, float l, float t, float r, float b, int aqi, int aqiColor) {
+        if (aqi < 0) return;
+        float w = r - l, h = b - t;
+        int rgb = aqiColor & 0x00FFFFFF;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setShader(new LinearGradient(l, t, r, b,
+                new int[]{(0x42 << 24) | rgb, (0x1A << 24) | rgb, (0x06 << 24) | rgb},
+                new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+        cv.drawRect(l, t, r, b, paint);
+        paint.setShader(null);
+        if (aqi > 100) {
+            // Soft radial smog plumes (no hard pill edges) + fine airborne dust specks
+            int plumeA = aqi > 150 ? 0x3C : 0x24;
+            float r1 = Math.max(w, h) * 0.55f;
+            paint.setShader(new RadialGradient(l + w * 0.68f, t + h * 0.30f, r1,
+                    (plumeA << 24) | rgb, 0x00000000, Shader.TileMode.CLAMP));
+            cv.drawCircle(l + w * 0.68f, t + h * 0.30f, r1, paint);
+            paint.setShader(new RadialGradient(l + w * 0.35f, t + h * 0.85f, r1 * 0.85f,
+                    (plumeA << 24) | rgb, 0x00000000, Shader.TileMode.CLAMP));
+            cv.drawCircle(l + w * 0.35f, t + h * 0.85f, r1 * 0.85f, paint);
+            paint.setShader(null);
+            if (aqi > 150) {
+                paint.setColor((0x55 << 24) | rgb);
+                float[][] pts = {{0.62f, 0.18f}, {0.78f, 0.28f}, {0.88f, 0.20f},
+                        {0.70f, 0.48f}, {0.85f, 0.58f}, {0.66f, 0.78f}, {0.90f, 0.82f}};
+                for (int i = 0; i < pts.length; i++) {
+                    cv.drawCircle(l + w * pts[i][0], t + h * pts[i][1], dp((i % 2 == 0) ? 1.8f : 1.1f), paint);
+                }
+            }
         }
+    }
+
+    private void drawWeatherBackdrop(Canvas cv, float l, float t, float r, float b, int code, int envType) {
+        float w = r - l, h = b - t;
+        paint.setStyle(Paint.Style.FILL);
+        if (code == 0 || code < 0) {
+            int topC = night ? 0x44102040 : 0x384FC3F7;
+            int botC = night ? 0x10182848 : 0x12FFE082;
+            paint.setShader(new LinearGradient(l, t, r, b, topC, botC, Shader.TileMode.CLAMP));
+            cv.drawRect(l, t, r, b, paint);
+            float gr = Math.max(w, h) * 0.58f;
+            float gx = r - w * 0.16f, gy = t + h * 0.24f;
+            paint.setShader(new RadialGradient(gx, gy, gr,
+                    night ? 0x4464D2FF : 0x55FFD60A, 0x00000000, Shader.TileMode.CLAMP));
+            cv.drawCircle(gx, gy, gr, paint);
+            paint.setShader(null);
+            if (night) {
+                paint.setColor(0x99FFFFFF);
+                float[][] stars = {{0.28f, 0.18f}, {0.48f, 0.14f}, {0.64f, 0.28f}, {0.82f, 0.16f}, {0.72f, 0.44f}};
+                for (float[] s : stars) cv.drawCircle(l + w * s[0], t + h * s[1], dp(1.2f), paint);
+            }
+            drawEnvHorizon(cv, l, t, r, b, envType);
+        } else if (code == 45 || code == 48) {
+            // Real outdoor fog: cool slate-grey misty sky + visible trees/city/cars + soft mist clouds in light & dark mode
+            paint.setShader(new LinearGradient(l, t, l, b,
+                    night ? new int[]{0x77263238, 0x99546E7A, 0xBB90A4AE}
+                          : new int[]{0x7790A4AE, 0x88B0BEC5, 0x99CFD8DC},
+                    new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+            cv.drawRect(l, t, r, b, paint);
+            paint.setShader(null);
+            drawEnvHorizon(cv, l, t, r, b, envType);
+            // Low-lying fog veil + soft radial mist plumes so dark mode clearly feels foggy too
+            paint.setShader(new LinearGradient(l, t + h * 0.35f, l, b,
+                    night ? 0x0078909C : 0x00ECEFF1,
+                    night ? 0xCCB0BEC5 : 0xCCF5F7F8,
+                    Shader.TileMode.CLAMP));
+            cv.drawRect(l, t + h * 0.35f, r, b, paint);
+            int mistPuff = night ? 0x55CFD8DC : 0x66FFFFFF;
+            float mr = Math.max(w, h) * 0.45f;
+            paint.setShader(new RadialGradient(l + w * 0.32f, t + h * 0.58f, mr, mistPuff, 0x00FFFFFF, Shader.TileMode.CLAMP));
+            cv.drawCircle(l + w * 0.32f, t + h * 0.58f, mr, paint);
+            paint.setShader(new RadialGradient(l + w * 0.78f, t + h * 0.68f, mr, mistPuff, 0x00FFFFFF, Shader.TileMode.CLAMP));
+            cv.drawCircle(l + w * 0.78f, t + h * 0.68f, mr, paint);
+            paint.setShader(null);
+        } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+            paint.setShader(new LinearGradient(l, t, l, b,
+                    night ? 0x401E2A3A : 0x3A90CAF9, night ? 0x28455A64 : 0x55E3F2FD, Shader.TileMode.CLAMP));
+            cv.drawRect(l, t, r, b, paint);
+            paint.setShader(null);
+            drawEnvHorizon(cv, l, t, r, b, envType);
+            float dr = Math.max(w, h) * 0.65f;
+            paint.setShader(new RadialGradient(l + w * 0.5f, b + h * 0.12f, dr,
+                    night ? 0x40CFE8FC : 0x88FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+            cv.drawCircle(l + w * 0.5f, b + h * 0.12f, dr, paint);
+            paint.setShader(null);
+            float[][] flakes = {{0.22f, 0.20f, 4.5f}, {0.42f, 0.14f, 3.2f}, {0.64f, 0.22f, 5.0f},
+                    {0.84f, 0.16f, 3.8f}, {0.52f, 0.42f, 4.2f}, {0.78f, 0.48f, 5.2f},
+                    {0.30f, 0.68f, 3.6f}, {0.68f, 0.74f, 4.4f}, {0.90f, 0.66f, 3.4f}};
+            stroke.setColor(night ? 0xBBFFFFFF : 0xEEFFFFFF);
+            stroke.setStrokeWidth(dp(1.2f));
+            for (float[] f : flakes) {
+                float fx = l + w * f[0], fy = t + h * f[1], fr = dp(f[2]);
+                for (int k = 0; k < 3; k++) {
+                    double a = k * Math.PI / 3.0;
+                    float dx = (float) Math.cos(a) * fr, dy = (float) Math.sin(a) * fr;
+                    cv.drawLine(fx - dx, fy - dy, fx + dx, fy + dy, stroke);
+                }
+            }
+        } else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) {
+            paint.setShader(new LinearGradient(l, t, l, b,
+                    code >= 95 ? (night ? 0x551A1E2E : 0x4837474F) : (night ? 0x44102A43 : 0x38546E7A),
+                    night ? 0x18102030 : 0x1490CAF9, Shader.TileMode.CLAMP));
+            cv.drawRect(l, t, r, b, paint);
+            paint.setShader(null);
+            drawEnvHorizon(cv, l, t, r, b, envType);
+            float cr = Math.max(w, h) * 0.48f;
+            paint.setShader(new RadialGradient(l + w * 0.62f, t + h * 0.05f, cr,
+                    night ? 0x443A4252 : 0x48455A64, 0x00000000, Shader.TileMode.CLAMP));
+            cv.drawCircle(l + w * 0.62f, t + h * 0.05f, cr, paint);
+            paint.setShader(null);
+            stroke.setColor(night ? 0x7764D2FF : 0x77007AFF);
+            stroke.setStrokeWidth(dp(1.5f));
+            float[][] drops = {{0.24f, 0.16f}, {0.38f, 0.28f}, {0.54f, 0.14f}, {0.68f, 0.26f},
+                    {0.84f, 0.18f}, {0.46f, 0.54f}, {0.64f, 0.62f}, {0.80f, 0.52f}, {0.90f, 0.72f}};
+            for (float[] d : drops) {
+                float sx = l + w * d[0], sy = t + h * d[1];
+                cv.drawLine(sx, sy, sx - dp(4.5f), sy + dp(13), stroke);
+            }
+            if (code >= 95) {
+                paint.setColor(0x88FFD60A);
+                path.reset();
+                path.moveTo(r - w * 0.18f, t + h * 0.10f);
+                path.lineTo(r - w * 0.25f, t + h * 0.34f);
+                path.lineTo(r - w * 0.17f, t + h * 0.34f);
+                path.lineTo(r - w * 0.23f, t + h * 0.58f);
+                path.lineTo(r - w * 0.11f, t + h * 0.28f);
+                path.lineTo(r - w * 0.19f, t + h * 0.28f);
+                path.close();
+                cv.drawPath(path, paint);
+            }
+        } else {
+            paint.setShader(new LinearGradient(l, t, l, b,
+                    night ? 0x34242C3A : 0x2E78909C, 0x08000000, Shader.TileMode.CLAMP));
+            cv.drawRect(l, t, r, b, paint);
+            paint.setShader(null);
+            drawEnvHorizon(cv, l, t, r, b, envType);
+            int cloudC = night ? 0x349EA7B3 : 0x66FFFFFF;
+            float[][] puffs = {{0.68f, 0.22f, 0.32f}, {0.82f, 0.18f, 0.36f}, {0.92f, 0.28f, 0.28f}};
+            for (float[] pf : puffs) {
+                float pr = Math.max(w, h) * pf[2];
+                paint.setShader(new RadialGradient(l + w * pf[0], t + h * pf[1], pr,
+                        cloudC, 0x00FFFFFF, Shader.TileMode.CLAMP));
+                cv.drawCircle(l + w * pf[0], t + h * pf[1], pr, paint);
+            }
+            paint.setShader(null);
+        }
+    }
+
+    /** Renders real location-based environment silhouettes (trees, city buildings, highway + cars) along the horizon. */
+    private void drawEnvHorizon(Canvas cv, float l, float t, float r, float b, int envType) {
+        float w = r - l, h = b - t;
+        int sil = night ? 0x66B0BEC5 : 0x6637474F;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(sil);
+        if (envType == WeatherClient.ENV_CITY) {
+            float[][] blds = {{0.52f, 0.32f, 0.10f}, {0.63f, 0.42f, 0.09f}, {0.73f, 0.26f, 0.11f},
+                    {0.85f, 0.38f, 0.10f}, {0.38f, 0.22f, 0.11f}};
+            for (float[] bd : blds) {
+                float bx = l + w * bd[0], bw = w * bd[2], bh = h * bd[1];
+                cv.drawRect(bx, b - bh, bx + bw, b, paint);
+            }
+            drawTinyCar(cv, l + w * 0.68f, b - dp(5), dp(16), night ? 0x88FFD60A : 0x771C1C1E);
+        } else if (envType == WeatherClient.ENV_HIGHWAY) {
+            cv.drawRect(l, b - dp(6), r, b, paint);
+            drawTinyTree(cv, l + w * 0.56f, b - dp(5), dp(18), sil);
+            drawTinyTree(cv, l + w * 0.88f, b - dp(5), dp(22), sil);
+            drawTinyCar(cv, l + w * 0.66f, b - dp(7), dp(17), night ? 0x88FF453A : 0x771C1C1E);
+            drawTinyCar(cv, l + w * 0.80f, b - dp(7), dp(14), night ? 0x88FFFFFF : 0x661C1C1E);
+        } else {
+            float[][] tr = {{0.46f, 22f}, {0.56f, 30f}, {0.67f, 20f}, {0.78f, 28f}, {0.89f, 24f}};
+            for (float[] tree : tr) drawTinyTree(cv, l + w * tree[0], b - dp(2), dp(tree[1]), sil);
+        }
+    }
+
+    private void drawTinyTree(Canvas cv, float cx, float baseY, float th, int color) {
+        paint.setColor(color);
+        cv.drawRect(cx - dp(1.2f), baseY - th * 0.3f, cx + dp(1.2f), baseY, paint);
+        path.reset();
+        path.moveTo(cx, baseY - th);
+        path.lineTo(cx - th * 0.36f, baseY - th * 0.25f);
+        path.lineTo(cx + th * 0.36f, baseY - th * 0.25f);
+        path.close();
+        cv.drawPath(path, paint);
+    }
+
+    private void drawTinyCar(Canvas cv, float cx, float baseY, float cw, int color) {
+        paint.setColor(color);
+        float ch = cw * 0.36f;
+        cv.drawRoundRect(new RectF(cx - cw * 0.5f, baseY - ch, cx + cw * 0.5f, baseY), dp(2), dp(2), paint);
+        cv.drawRoundRect(new RectF(cx - cw * 0.28f, baseY - ch * 1.65f, cx + cw * 0.24f, baseY - ch * 0.7f), dp(2), dp(2), paint);
     }
 
     private void drawUtilRow(Canvas cv, RectF r, String title, String subtitle,
@@ -1169,6 +1357,12 @@ final class HomeView extends View {
             path.lineTo(cx + sz * 0.02f, cy + sz * 0.18f);
             path.close();
             cv.drawPath(path, paint);
+        } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+            drawCloudIcon(cv, cx, cy - sz * 0.08f, sz * 0.86f, accent);
+            paint.setColor(accent);
+            cv.drawCircle(cx - sz * 0.20f, cy + sz * 0.30f, dp(2f), paint);
+            cv.drawCircle(cx + sz * 0.02f, cy + sz * 0.34f, dp(2f), paint);
+            cv.drawCircle(cx + sz * 0.22f, cy + sz * 0.28f, dp(2f), paint);
         } else {
             drawCloudIcon(cv, cx, cy - sz * 0.08f, sz * 0.86f, accent);
             stroke.setColor(accent);
@@ -1544,17 +1738,16 @@ final class HomeView extends View {
                 actions.openSettingsSection("Display & look");
                 break;
             case HIT_AQI_WX: {
+                wxSpeakPending = true;
+                wxFromTap = true;
                 maybeFetchWeather(true);
+                if (wx != null && !wx.text.isEmpty()) maybeSpeakWeather(wx);
                 Toast.makeText(c, "Refreshing live AQI & weather", Toast.LENGTH_SHORT).show();
                 break;
             }
             case HIT_UTIL_TOP:
-                if (trip.speedKmh() > 2f) actions.openFullMap("search:petrol station");
-                else toggleParkingTimer();
-                break;
             case HIT_UTIL_BOT:
-                if (trip.speedKmh() > 2f) launchSearch("parking");
-                else actions.openFullMap("search:petrol station");
+                actions.openFullMap("search:petrol station");
                 break;
             case HIT_MEDIA_PREV: media.prev(); break;
             case HIT_MEDIA_PLAY: media.playPause(); break;
@@ -1610,6 +1803,41 @@ final class HomeView extends View {
         Apps.Resolved r = tiles[tileFallback];
         if (r != null) actions.launch(r.intent);
         else actions.pickButton(btnSlot);
+    }
+
+    private void maybeSpeakWeather(WeatherClient.Info info) {
+        if (info == null || info.text == null || info.text.isEmpty()) return;
+        String key = info.code + "|" + info.temp + "|" + info.aqiNum;
+        if (!wxSpeakPending && key.equals(lastWxSpokenKey)) return;
+        boolean immediate = wxFromTap;
+        wxSpeakPending = false;
+        wxFromTap = false;
+        lastWxSpokenKey = key;
+        int code = info.code;
+        StringBuilder sb = new StringBuilder();
+        if (code >= 95) {
+            sb.append("Thunderstorm detected. Heavy rain and low visibility, drive carefully.");
+        } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+            sb.append("Snow detected. Road may be slippery, drive carefully.");
+        } else if (code == 45 || code == 48) {
+            sb.append("Fog detected. Low visibility, drive carefully.");
+        } else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+            if (!Float.isNaN(info.celsius) && info.celsius <= 2f) {
+                sb.append("Freezing rain detected. Road may be icy and slippery.");
+            } else {
+                sb.append("Rain detected. Road may be slippery, drive carefully.");
+            }
+        } else {
+            sb.append("Current weather");
+            if (!Float.isNaN(info.celsius)) sb.append(", ").append(Math.round(info.celsius)).append(" degrees");
+            sb.append(", ").append(info.text).append('.');
+        }
+        if (!Float.isNaN(info.celsius) && code >= 45) {
+            sb.append(" Temperature ").append(Math.round(info.celsius)).append(" degrees.");
+        }
+        final String msg = sb.toString();
+        if (immediate) actions.speakWeather(msg);
+        else handler.postDelayed(() -> actions.speakWeather(msg), 4500);
     }
 
     private void toggleParkingTimer() {

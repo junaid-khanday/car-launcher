@@ -17,6 +17,8 @@ import java.nio.charset.StandardCharsets;
  * Only instantiated when INTERNET permission is present and weather is enabled in settings.
  */
 final class WeatherClient {
+    static final int ENV_OPEN = 0, ENV_TREES = 1, ENV_CITY = 2, ENV_HIGHWAY = 3;
+
     static final class Info {
         String text = "";
         String temp = "";
@@ -25,6 +27,7 @@ final class WeatherClient {
         String alert = "";
         int code = -1;
         int aqiNum = -1;
+        int envType = ENV_OPEN;
         float celsius = Float.NaN;
     }
 
@@ -50,6 +53,7 @@ final class WeatherClient {
         i.alert = Prefs.str(c, Prefs.WX_ALERT, "");
         i.code = Prefs.integer(c, Prefs.WX_CODE, -1);
         i.aqiNum = Prefs.integer(c, Prefs.WX_AQI_NUM, -1);
+        i.envType = Prefs.integer(c, Prefs.WX_ENV, ENV_OPEN);
         float t = Prefs.flt(c, Prefs.WX_TEMP, Float.NaN);
         if (!Float.isNaN(t)) i.celsius = t;
         return i;
@@ -75,6 +79,7 @@ final class WeatherClient {
                     String aq = get("https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + la
                             + "&longitude=" + lo + "&current=us_aqi,pm2_5,pm10&timezone=auto");
                     Info i = parse(new JSONObject(fx), new JSONObject(aq));
+                    i.envType = fetchEnvType(la, lo, Prefs.integer(c, Prefs.WX_ENV, ENV_OPEN));
                     Prefs.setStr(c, Prefs.WX_TEXT, i.text);
                     Prefs.setFlt(c, Prefs.WX_TEMP, Float.isNaN(i.celsius) ? 0 : i.celsius);
                     Prefs.setStr(c, Prefs.WX_AQI, i.aqi);
@@ -82,6 +87,7 @@ final class WeatherClient {
                     Prefs.setStr(c, Prefs.WX_ALERT, i.alert);
                     Prefs.setInt(c, Prefs.WX_CODE, i.code);
                     Prefs.setInt(c, Prefs.WX_AQI_NUM, i.aqiNum);
+                    Prefs.setInt(c, Prefs.WX_ENV, i.envType);
                     Prefs.setLng(c, Prefs.WX_TIME, System.currentTimeMillis());
                     main.post(new Runnable() {
                         @Override public void run() { if (cb != null) cb.onWeather(i); }
@@ -155,5 +161,98 @@ final class WeatherClient {
         if (code >= 85 && code <= 86) return "Snow showers";
         if (code >= 95) return "Thunderstorm";
         return "Cloudy";
+    }
+
+    /** Queries OpenStreetMap Overpass around (lat, lon) to detect trees/forest, city buildings, or highway. */
+    private static int fetchEnvType(double lat, double lon, int fallback) {
+        try {
+            String q = "[out:json][timeout:4];(way(around:240," + lat + "," + lon
+                    + ")[\"highway\"];way(around:240," + lat + "," + lon
+                    + ")[\"building\"];way(around:240," + lat + "," + lon
+                    + ")[\"natural\"~\"wood|tree\"];way(around:240," + lat + "," + lon
+                    + ")[\"landuse\"~\"forest|orchard|farmland|grass|meadow|park\"];);out tags 25;";
+            String json = get("https://overpass-api.de/api/interpreter?data="
+                    + java.net.URLEncoder.encode(q, "UTF-8"));
+            JSONObject root = new JSONObject(json);
+            org.json.JSONArray els = root.optJSONArray("elements");
+            if (els == null || els.length() == 0) return fallback;
+            int trees = 0, city = 0, hwy = 0;
+            for (int k = 0; k < els.length(); k++) {
+                JSONObject tags = els.getJSONObject(k).optJSONObject("tags");
+                if (tags == null) continue;
+                String hw = tags.optString("highway", "");
+                if ("motorway".equals(hw) || "trunk".equals(hw) || "primary".equals(hw)) hwy += 2;
+                else if ("residential".equals(hw) || "living_street".equals(hw)) city++;
+                if (tags.has("building")) city += 2;
+                String nat = tags.optString("natural", "");
+                String lu = tags.optString("landuse", "");
+                if ("wood".equals(nat) || "tree".equals(nat) || "forest".equals(lu)
+                        || "orchard".equals(lu) || "farmland".equals(lu) || "meadow".equals(lu)) trees += 2;
+            }
+            if (trees >= city && trees >= hwy && trees > 0) return ENV_TREES;
+            if (hwy >= city && hwy > 0) return ENV_HIGHWAY;
+            if (city > 0) return ENV_CITY;
+        } catch (Throwable ignored) {}
+        return fallback;
+    }
+
+    interface RoadSpeedCallback { void onRoadLimit(int kmh); }
+    private static long lastRoadReqMs = 0L;
+    private static double lastRoadLat = 0.0, lastRoadLon = 0.0;
+
+    /** Fetches the road speed limit around (lat, lon) from OpenStreetMap Overpass (throttled to 45s / 250m). */
+    static void refreshRoadSpeedLimit(final Context c, double lat, double lon, final RoadSpeedCallback cb) {
+        if (!Prefs.internetAvailable(c) || !Prefs.bool(c, Prefs.AUTO_SPEED_LIMIT, true)) return;
+        long now = System.currentTimeMillis();
+        double dLat = Math.abs(lat - lastRoadLat) * 111000.0;
+        double dLon = Math.abs(lon - lastRoadLon) * 85000.0;
+        if (now - lastRoadReqMs < 45000 && (dLat + dLon) < 250.0) return;
+        lastRoadReqMs = now;
+        lastRoadLat = lat;
+        lastRoadLon = lon;
+        final Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            try {
+                String q = "[out:json][timeout:4];way(around:45," + lat + "," + lon + ")[\"highway\"];out tags 6;";
+                String json = get("https://overpass-api.de/api/interpreter?data=" + java.net.URLEncoder.encode(q, "UTF-8"));
+                JSONObject root = new JSONObject(json);
+                org.json.JSONArray els = root.optJSONArray("elements");
+                if (els == null || els.length() == 0) return;
+                int limit = 0;
+                for (int k = 0; k < els.length(); k++) {
+                    JSONObject tags = els.getJSONObject(k).optJSONObject("tags");
+                    if (tags == null) continue;
+                    int parsed = parseMaxSpeed(tags.optString("maxspeed", ""));
+                    if (parsed > 0) { limit = parsed; break; }
+                    if (limit == 0) limit = defaultLimitForHighway(tags.optString("highway", ""));
+                }
+                if (limit > 0) {
+                    Prefs.setInt(c, Prefs.ROAD_SPEED_LIMIT, limit);
+                    final int finalLimit = limit;
+                    if (cb != null) ui.post(() -> cb.onRoadLimit(finalLimit));
+                }
+            } catch (Throwable ignored) {}
+        }, "road-speed").start();
+    }
+
+    private static int parseMaxSpeed(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        try {
+            String digits = s.replaceAll("[^0-9]", "");
+            if (digits.isEmpty()) return 0;
+            int v = Integer.parseInt(digits);
+            if (s.toLowerCase(java.util.Locale.US).contains("mph")) v = Math.round(v * 1.60934f);
+            return (v >= 15 && v <= 160) ? v : 0;
+        } catch (Throwable ignored) { return 0; }
+    }
+
+    private static int defaultLimitForHighway(String hw) {
+        if ("motorway".equals(hw)) return 100;
+        if ("trunk".equals(hw)) return 80;
+        if ("primary".equals(hw)) return 60;
+        if ("secondary".equals(hw)) return 50;
+        if ("tertiary".equals(hw)) return 40;
+        if ("residential".equals(hw) || "living_street".equals(hw) || "unclassified".equals(hw)) return 30;
+        return 0;
     }
 }

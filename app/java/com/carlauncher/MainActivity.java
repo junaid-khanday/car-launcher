@@ -368,7 +368,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         lastAlertSpeed = speed;
 
-        int limit = Prefs.integer(this, Prefs.SPEED_LIMIT, 0);
+        if (trip.hasCoords()) {
+            WeatherClient.refreshRoadSpeedLimit(this, trip.latitude(), trip.longitude(), limitKmh -> {
+                if (view != null) view.invalidate();
+            });
+        }
+        int limit = Prefs.effectiveSpeedLimit(this);
         long now = System.currentTimeMillis();
         if (limit > 0 && speed > limit + 1f && speedTrend >= 0) {
             if (now - lastOverspeedVoiceMs > 8000) {
@@ -505,7 +510,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             closeInCardVideo();
             return;
         }
-        if (trip.speedKmh() > 2f) {
+        if (false && trip.speedKmh() > 2f) {
             Toast.makeText(this, "Video card available while parked", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -2003,7 +2008,19 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     private void performSystemRestart() {
         try { if (trip != null) trip.stopSimulation(); } catch (Throwable ignored) {}
-        Toast.makeText(this, "Restarting system...", Toast.LENGTH_SHORT).show();
+        // Show immediate black "Restarting..." screen so the restart is visibly clear
+        if (root != null) {
+            android.widget.TextView splash = new android.widget.TextView(this);
+            splash.setText("Restarting...");
+            splash.setTextSize(20);
+            splash.setTextColor(0xFFFFFFFF);
+            splash.setBackgroundColor(0xFF000000);
+            splash.setGravity(Gravity.CENTER);
+            splash.setClickable(true);
+            root.addView(splash, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            splash.bringToFront();
+        }
         new Thread(() -> {
             // 1. Standard PowerManager reboot (system/privileged head units)
             try {
@@ -2013,27 +2030,28 @@ public final class MainActivity extends android.app.Activity implements HomeView
             // 2. Topway / Android reboot broadcasts
             try { sendBroadcast(new Intent("com.tw.action.REBOOT")); } catch (Throwable ignored) {}
             try { sendBroadcast(new Intent("com.ts.MainUI.REBOOT")); } catch (Throwable ignored) {}
-            // 3. Root / shell reboot (T5 & rooted head units)
+            // 3. Root / shell reboot (T5 & rooted head units) with short timeout so it never hangs
             String[][] cmds = {
                     {"su", "-c", "reboot"},
-                    {"su", "-c", "svc power reboot"},
-                    {"sh", "-c", "svc power reboot"}
+                    {"su", "-c", "svc power reboot"}
             };
             for (String[] cmd : cmds) {
                 try {
                     Process p = Runtime.getRuntime().exec(cmd);
-                    if (p.waitFor() == 0) return;
+                    if (p.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS) && p.exitValue() == 0) return;
+                    p.destroyForcibly();
                 } catch (Throwable ignored) {}
             }
-            // 4. Fallback on unrooted phones / emulator: recreate MainActivity cleanly (singleTask + finish() can exit instead of restarting)
-            uiHandler.post(() -> {
-                Toast.makeText(MainActivity.this,
-                        "Phone OS blocks reboot without root — restarting launcher",
-                        Toast.LENGTH_SHORT).show();
-                Welcome.resetHeard();
-                try { recreate(); } catch (Throwable ignored) {}
-            });
         }, "carlauncher-reboot").start();
+        // 4. Guaranteed fallback on unrooted phones / emulator: recreate MainActivity cleanly
+        uiHandler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            Toast.makeText(MainActivity.this,
+                    "Phone OS blocks reboot without root — launcher restarted",
+                    Toast.LENGTH_SHORT).show();
+            Welcome.resetHeard();
+            try { recreate(); } catch (Throwable ignored) {}
+        }, 700);
     }
 
     @Override public void volumeUp() {
@@ -2097,6 +2115,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private View notifPanel;
     private android.widget.LinearLayout notifListWrap;
     private TextView notifClearBtn;
+
+    @Override public void speakWeather(String msg) {
+        if (msg == null || msg.trim().isEmpty()) return;
+        ensureNavVoice();
+        if (navVoice != null) navVoice.announceQueued(msg);
+    }
 
     @Override public void openNotificationPanel() {
         if (root == null) return;

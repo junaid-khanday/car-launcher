@@ -36,6 +36,7 @@ public final class DriveService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         startForeground(1, notification());
         TripTracker.shared(this).setServiceActive(true);
+        ObdClient.start(this);
         return START_STICKY;
     }
 

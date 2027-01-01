@@ -293,11 +293,11 @@ final class TripTracker implements LocationListener {
         if (last != null) {
             long dtLoc = loc.getTime() - last.getTime();
             long dtWall = now - lastUpdateMs;
-            long dt = (dtLoc > 200 && dtLoc < 10000) ? dtLoc : dtWall;
-            if (dt > 0 && dt < 10000) {
+            long dt = (dtLoc > 200 && dtLoc < 120_000) ? dtLoc : (lastUpdateMs > 0 ? dtWall : 1000L);
+            if (dt > 0 && dt < 120_000) {
                 float dist = last.distanceTo(loc);
-                // Reject implausible GPS jumps
-                if (dist < 500) {
+                // Reject implausible GPS jumps while still allowing batched background updates (Songs/Reverse/Settings)
+                if (dist < 10_000f) {
                     float instMps = dist / (dt / 1000f);
                     if (instMps <= 80f) { // ignore impossible spikes
                         tripMeters += dist;
@@ -323,8 +323,8 @@ final class TripTracker implements LocationListener {
             float d = last.distanceTo(loc);
             long dtLoc = loc.getTime() - last.getTime();
             long dtWall = prevUpdateMs > 0 ? (now - prevUpdateMs) : 1000;
-            long dt = (dtLoc > 200 && dtLoc < 10000) ? dtLoc : dtWall;
-            if (dt <= 0 || dt > 10000) dt = 1000;
+            long dt = (dtLoc > 200 && dtLoc < 120_000) ? dtLoc : dtWall;
+            if (dt <= 0 || dt > 120_000) dt = 1000;
             speedMps = Math.max(0, Math.min(80f, d / (dt / 1000f)));
         } else {
             speedMps = 0;

@@ -227,8 +227,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             AppUpdater.checkSilently(this, (ver, ref) -> showUpdateBanner(ver));
         }
         if (videoOpen) {
-            moveVideoToBgOverlay(false);
-            if (videoWeb != null) { if (!videoIsLocal) markVideoSystemTransition(); }
+            if (videoWeb != null && !videoIsLocal) markVideoSystemTransition();
             moveVideoToBgOverlay(false);
             if (videoWeb != null) { videoWeb.onResume(); if (!videoIsLocal) { videoWeb.resumeTimers(); scheduleBgResumeBurst(); } }
             syncVideoOverlay();
@@ -239,7 +238,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         if (videoOpen || mapOpen) {
             uiHandler.removeCallbacks(videoBoundsSync);
-        uiHandler.removeCallbacks(driveAlertTick);
             uiHandler.post(videoBoundsSync);
         }
     }

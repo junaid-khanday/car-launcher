@@ -41,6 +41,7 @@ final class CarGauge {
     private final Path needle = new Path();
     private final RectF carDst = new RectF();
     private final RectF gearBox = new RectF();
+    private final RectF gearVoiceRect = new RectF();
     private long introStart;
     private float shownSpeedKmh;
     private long lastDrawMs;
@@ -64,12 +65,14 @@ final class CarGauge {
 
     void release() {}
 
+    RectF gearVoiceRect() { return gearVoiceRect; }
+
     private float dp(float v) { return v * c.getResources().getDisplayMetrics().density; }
 
     boolean draw(Canvas cv, RectF r, float speedKmh, int limit, boolean mph,
                  boolean night, TripTracker trip, String shape, int carColor,
                  int card, int divider, int fg, int sub, int accent, int litDot, int unlitDot, int warn,
-                 boolean routeActive, float bearingDeg, String mcuGear) {
+                 boolean routeActive, float bearingDeg, String mcuGear, boolean gearVoiceOn) {
 
         String model = Prefs.str(c, Prefs.CAR_MODEL, "swift");
         float mileage = Prefs.flt(c, Prefs.CAR_MILEAGE, 0f);
@@ -366,7 +369,7 @@ final class CarGauge {
         }
 
         // Gear indicator right above the odo/stats rows (Swift: R, N, 1-5)
-        drawGearIndicator(cv, cx, midBottom, statsTop, shownSpeedKmh, driving, fg, sub, accent, warn, limit, overspeed, divider, mcuGear);
+        drawGearIndicator(cv, cx, midBottom, statsTop, shownSpeedKmh, driving, fg, sub, accent, warn, limit, overspeed, divider, mcuGear, gearVoiceOn);
 
         if (overspeed) {
             // red ring pulse on whole gauge card
@@ -465,11 +468,11 @@ final class CarGauge {
 
     private void drawGearIndicator(Canvas cv, float cx, float speedoBottom, float statsTop, float speedKmh, boolean driving,
                                    int fg, int sub, int accent, int warn, int speedLimit, boolean overspeed,
-                                   int divider, String mcuGear) {
+                                   int divider, String mcuGear, boolean gearVoiceOn) {
         float areaBottom = statsTop - dp(4);
         float areaTop = statsTop - dp(42);
         float boxH = Math.min(dp(36), Math.max(dp(30), areaBottom - areaTop));
-        float boxW = dp(100);
+        float boxW = dp(132);
         float by = areaBottom - boxH;
         gearBox.set(cx - boxW / 2f, by, cx + boxW / 2f, by + boxH);
 
@@ -525,7 +528,31 @@ final class CarGauge {
         text.setTypeface(boldFace);
         text.setTextSize(dp(30));
         text.setColor(overspeed ? warn : ("R".equals(gear) ? warn : ("N".equals(gear) ? fg : accent)));
-        cv.drawText(gear, cx, by + boxH * 0.72f, text);
+        cv.drawText(gear, gearBox.left + boxW * 0.33f, by + boxH * 0.72f, text);
+
+        // Small gear-voice toggle inside the gear indicator (right side)
+        float pillW = dp(42);
+        float pillH = dp(18);
+        float px = gearBox.right - pillW - dp(8);
+        float py = gearBox.centerY() - pillH / 2f - dp(4);
+        gearVoiceRect.set(px, py, px + pillW, py + pillH);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(gearVoiceOn ? 0x6634C759 : 0x333C3C43);
+        cv.drawRoundRect(gearVoiceRect, pillH / 2f, pillH / 2f, paint);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(dp(1f));
+        stroke.setColor(gearVoiceOn ? 0xFF34C759 : 0xFF8E8E93);
+        cv.drawRoundRect(gearVoiceRect, pillH / 2f, pillH / 2f, stroke);
+        float knobR = pillH * 0.36f;
+        float knobCx = gearVoiceOn ? (gearVoiceRect.right - knobR - dp(3)) : (gearVoiceRect.left + knobR + dp(3));
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(gearVoiceOn ? 0xFF34C759 : 0xFFB0B0B5);
+        cv.drawCircle(knobCx, gearVoiceRect.centerY(), knobR, paint);
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(7f));
+        text.setColor(gearVoiceOn ? 0xFF34C759 : sub);
+        cv.drawText("VOICE", gearVoiceRect.centerX(), gearVoiceRect.bottom + dp(8), text);
 
         // Correct shift icons: green UP arrow on the right, red DOWN arrow on the left
         paint.setStyle(Paint.Style.FILL);

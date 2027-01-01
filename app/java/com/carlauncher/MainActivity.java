@@ -192,6 +192,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             Welcome.resetHeard();
             Welcome.maybe(this);
             if (view != null) view.resetWeatherAnnouncement();
+        DriveService.sync(this);
         }
         view.onResume();
         applyWindowMode();
@@ -461,6 +462,20 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 gear = 0;
             }
         }
+        boolean gearVoice = Prefs.bool(this, Prefs.GEAR_VOICE, false);
+        if (!gearVoice) {
+            // Keep gear tracking in sync but don't suppress future prompts while disabled.
+            lastReverse = isReverse;
+            if (isReverse || gear < 0 && speed < 1f) {
+                lastCurrentGear = 0;
+            } else {
+                if (gear < 0) gear = gearForSpeed(speed);
+                lastCurrentGear = Math.max(0, gear);
+            }
+            lastUpTarget = -1;
+            lastDownTarget = -1;
+            return;
+        }
         if (isReverse) {
             if (!lastReverse) {
                 lastReverse = true;
@@ -523,7 +538,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         });
     }
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
-        if (req == REQ_LOCATION) view.onResume();
+        if (req == REQ_LOCATION) {
+            DriveService.sync(this);
+            view.onResume();
+        }
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent ev) {
@@ -2167,6 +2185,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public boolean isMuted() { return Prefs.bool(this, Prefs.MUTE, false); }
+
+    @Override public void toggleGearVoice() {
+        Prefs.setBool(this, Prefs.GEAR_VOICE, !Prefs.bool(this, Prefs.GEAR_VOICE, false));
+    }
+
+    @Override public boolean isGearVoiceEnabled() { return Prefs.bool(this, Prefs.GEAR_VOICE, false); }
 
     private View updateBanner;
     private boolean updateBannerDismissed;

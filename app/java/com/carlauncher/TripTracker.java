@@ -90,7 +90,10 @@ final class TripTracker implements LocationListener {
 
     void stop() {
         activityActive = false;
-        if (!running || serviceActive || lm == null) return;
+        // Keep GPS/trip running in background so odometer/fuel/avg stay real-time
+        // while Settings/other apps are open. DriveService keeps process alive when enabled.
+        boolean keepRunning = serviceActive || Prefs.bool(appCtx, Prefs.DRIVE_SERVICE, true);
+        if (!running || keepRunning || lm == null) return;
         try { lm.removeUpdates(this); } catch (Exception ignored) {}
         running = false;
         pauseStartMs = System.currentTimeMillis();

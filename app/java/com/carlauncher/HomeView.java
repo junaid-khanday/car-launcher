@@ -50,6 +50,8 @@ final class HomeView extends View {
         void resetTrip();
         void toggleMute();
         boolean isMuted();
+        void toggleGearVoice();
+        boolean isGearVoiceEnabled();
         void openInCardVideo();
         boolean isInCardVideoOpen();
         void openInCardMap(String destOrQuery);
@@ -73,7 +75,7 @@ final class HomeView extends View {
             HIT_UTIL_TOP = 30, HIT_UTIL_BOT = 31,
             HIT_MEDIA_CARD = 40, HIT_MEDIA_PREV = 41, HIT_MEDIA_PLAY = 42, HIT_MEDIA_NEXT = 43,
             HIT_MEDIA_VIDEO = 44,
-            HIT_MUTE = 50,
+            HIT_MUTE = 50, HIT_GEAR_VOICE = 51,
             HIT_ICON_BASE = 60, // 0..5 -> 60..65
             HIT_DRAWER_CAR = 80, HIT_DRAWER_ENGINE = 81, HIT_DRAWER_SETTINGS = 82,
             HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85,
@@ -122,6 +124,7 @@ final class HomeView extends View {
     private final RectF mediaVideoBtnRect = new RectF();
     private final RectF[] mediaBtnRects = new RectF[3];
     private final RectF muteRect = new RectF();
+    private final RectF gearVoiceRect = new RectF();
     private final RectF iconsCardRect = new RectF();
     private final RectF[] iconRects = new RectF[QUICK_COUNT];
 
@@ -478,7 +481,7 @@ final class HomeView extends View {
         boolean mph = "mph".equals(Prefs.str(c, Prefs.UNITS, "kmh"));
         gauge.draw(cv, gaugeRect, trip.displaySpeedKmh(), Prefs.effectiveSpeedLimit(c),
                 mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn,
-                actions.isRouteActive(), actions.bearingDeg(), vehicle.state().gear);
+                actions.isRouteActive(), actions.bearingDeg(), vehicle.state().gear, actions.isGearVoiceEnabled());
     }
 
     private void drawMiddleColumn(Canvas cv, float x, float y, float w, float h, float gap,
@@ -973,19 +976,21 @@ final class HomeView extends View {
     private void drawMuteCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent, int warn) {
         boolean muted = actions.isMuted();
         drawRound(cv, r, dp(22), pressed == HIT_MUTE ? pressBg : card);
-        float iconSz = Math.min(dp(30), r.height() * 0.40f);
+        float iconSz = Math.min(dp(28), r.height() * 0.38f);
         String label = muted ? "Muted" : "Mute";
         text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(20), Math.min(dp(30), r.height() * 0.34f)));
+        text.setTextSize(Math.max(dp(16), Math.min(dp(24), r.height() * 0.28f)));
         float tw = text.measureText(label);
-        float totalW = iconSz + dp(12) + tw;
+        float totalW = iconSz + dp(10) + tw;
         float startX = r.centerX() - totalW / 2f;
 
         drawSpeakerIcon(cv, startX + iconSz / 2f, r.centerY(), iconSz, muted ? warn : fg, muted);
         text.setTextAlign(Paint.Align.LEFT);
         text.setColor(muted ? warn : fg);
-        cv.drawText(label, startX + iconSz + dp(12), r.centerY() + text.getTextSize() * 0.34f, text);
+        cv.drawText(label, startX + iconSz + dp(10), r.centerY() + text.getTextSize() * 0.34f, text);
     }
+
+
 
     private void drawIconsCard(Canvas cv, RectF r, int card, int pressBg, int fg, int accent) {
         drawRound(cv, r, dp(22), card);
@@ -1301,6 +1306,39 @@ final class HomeView extends View {
             cv.drawArc(tmp, -50, 100, false, stroke);
             tmp.set(cx - sz * 0.12f, cy - sz * 0.38f, cx + sz * 0.46f, cy + sz * 0.38f);
             cv.drawArc(tmp, -50, 100, false, stroke);
+        }
+    }
+
+    private void drawGearVoiceIcon(Canvas cv, float cx, float cy, float sz, int color, boolean on) {
+        // Small gear badge + speech waves
+        stroke.setColor(color);
+        stroke.setStrokeWidth(Math.max(dp(1.8f), sz * 0.08f));
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.FILL);
+
+        float gx = cx - sz * 0.18f;
+        float gr = sz * 0.22f;
+        cv.drawCircle(gx, cy, gr, stroke);
+        cv.drawCircle(gx, cy, gr * 0.45f, stroke);
+        for (int i = 0; i < 4; i++) {
+            double a = i * Math.PI / 2.0;
+            float x1 = gx + (float) Math.cos(a) * gr * 0.85f;
+            float y1 = cy + (float) Math.sin(a) * gr * 0.85f;
+            float x2 = gx + (float) Math.cos(a) * gr * 1.25f;
+            float y2 = cy + (float) Math.sin(a) * gr * 1.25f;
+            cv.drawLine(x1, y1, x2, y2, stroke);
+        }
+
+        if (on) {
+            tmp.set(cx + sz * 0.02f, cy - sz * 0.20f, cx + sz * 0.34f, cy + sz * 0.20f);
+            cv.drawArc(tmp, -45, 90, false, stroke);
+            tmp.set(cx - sz * 0.04f, cy - sz * 0.34f, cx + sz * 0.50f, cy + sz * 0.34f);
+            cv.drawArc(tmp, -45, 90, false, stroke);
+        } else {
+            float d = sz * 0.14f;
+            float sx = cx + sz * 0.28f;
+            cv.drawLine(sx - d, cy - d, sx + d, cy + d, stroke);
+            cv.drawLine(sx + d, cy - d, sx - d, cy + d, stroke);
         }
     }
 
@@ -1688,6 +1726,11 @@ final class HomeView extends View {
         switch (t) {
             case HIT_GAUGE:
                 if (gauge.inIntro()) { gauge.skipIntro(); break; }
+                if (gauge.gearVoiceRect().contains(x, y)) {
+                    actions.toggleGearVoice();
+                    Toast.makeText(c, actions.isGearVoiceEnabled() ? "Gear voice on" : "Gear voice off", Toast.LENGTH_SHORT).show();
+                    break;
+                }
                 carPickerOpen = true; actions.onOverlayVisibilityChanged();
                 break;
             case HIT_MAP:

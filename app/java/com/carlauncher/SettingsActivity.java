@@ -276,8 +276,8 @@ public final class SettingsActivity extends Activity {
             rebuild();
         });
         row("Track trip in background", "Keep counting km behind Maps or music",
-                onOff(Prefs.bool(this, Prefs.DRIVE_SERVICE, false)), v -> {
-            boolean on = !Prefs.bool(this, Prefs.DRIVE_SERVICE, false);
+                onOff(Prefs.bool(this, Prefs.DRIVE_SERVICE, true)), v -> {
+            boolean on = !Prefs.bool(this, Prefs.DRIVE_SERVICE, true);
             Prefs.setBool(this, Prefs.DRIVE_SERVICE, on);
             DriveService.sync(this);
             rebuild();

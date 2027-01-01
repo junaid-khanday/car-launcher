@@ -15,13 +15,14 @@ public final class DriveService extends Service {
     private static final String CHANNEL = "carlauncher_drive";
 
     static void sync(Context c) {
-        boolean want = Prefs.bool(c, Prefs.DRIVE_SERVICE, false);
+        boolean want = Prefs.bool(c, Prefs.DRIVE_SERVICE, true);
         boolean hasLocation = c.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED
                 || c.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED;
         if (!want || !hasLocation) {
             c.stopService(new Intent(c, DriveService.class));
+            TripTracker.shared(c).setServiceActive(false);
             return;
         }
         Intent i = new Intent(c, DriveService.class);

@@ -38,6 +38,7 @@ final class WeatherClient {
     private final Callback cb;
     private final Handler main = new Handler(Looper.getMainLooper());
     private long lastRequest;
+    private double lastLat = Double.NaN, lastLon = Double.NaN;
 
     WeatherClient(Context c, Callback cb) {
         this.c = c.getApplicationContext();
@@ -66,11 +67,15 @@ final class WeatherClient {
 
     void refresh(double lat, double lon, boolean force) {
         long now = System.currentTimeMillis();
-        if (!force && now - Prefs.lng(c, Prefs.WX_TIME, 0) < CACHE_MS) return;
-        if (now - lastRequest < 5 * 60 * 1000 && !force) return;
+        boolean movedFar = !Double.isNaN(lastLat) && !Double.isNaN(lastLon)
+                && (Math.abs(lat - lastLat) > 0.005 || Math.abs(lon - lastLon) > 0.005);
+        if (!force && !movedFar && now - Prefs.lng(c, Prefs.WX_TIME, 0) < CACHE_MS) return;
+        if (now - lastRequest < 5 * 60 * 1000 && !force && !movedFar) return;
         lastRequest = now;
-        final double la = Math.round(lat * 100) / 100.0; // ~1 km precision
-        final double lo = Math.round(lon * 100) / 100.0;
+        lastLat = lat;
+        lastLon = lon;
+        final double la = Math.round(lat * 100000.0) / 100000.0; // ~1 m precise GPS
+        final double lo = Math.round(lon * 100000.0) / 100000.0;
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -80,6 +85,8 @@ final class WeatherClient {
                             + "&longitude=" + lo + "&current=us_aqi,pm2_5,pm10&timezone=auto");
                     Info i = parse(new JSONObject(fx), new JSONObject(aq));
                     i.envType = fetchEnvType(la, lo, Prefs.integer(c, Prefs.WX_ENV, ENV_OPEN));
+                    Prefs.setFlt(c, Prefs.WX_LAT, (float) la);
+                    Prefs.setFlt(c, Prefs.WX_LON, (float) lo);
                     Prefs.setStr(c, Prefs.WX_TEXT, i.text);
                     Prefs.setFlt(c, Prefs.WX_TEMP, Float.isNaN(i.celsius) ? 0 : i.celsius);
                     Prefs.setStr(c, Prefs.WX_AQI, i.aqi);

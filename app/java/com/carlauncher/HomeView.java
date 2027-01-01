@@ -149,6 +149,7 @@ final class HomeView extends View {
     private boolean wxFromTap = false;
     private boolean firstWxAnnounced = false;
     private boolean wxLiveGpsFetched = false;
+    private boolean wxFreshFixFetched = false;
     private long lastWxWarnAtMs = 0L;
     private static final long WX_WARN_COOLDOWN_MS = 12L * 60_000L;
     private final Runnable firstWxFallback = () -> {
@@ -179,7 +180,11 @@ final class HomeView extends View {
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             updateDayNight();
-            if (!wxLiveGpsFetched && trip.hasCoords()) {
+            if (!wxFreshFixFetched && trip.hasFix()) {
+                wxFreshFixFetched = true;
+                wxLiveGpsFetched = true;
+                maybeFetchWeather(true);
+            } else if (!wxLiveGpsFetched && trip.hasCoords()) {
                 wxLiveGpsFetched = true;
                 maybeFetchWeather(true);
             } else {
@@ -1756,10 +1761,9 @@ final class HomeView extends View {
 
         if (!firstWxAnnounced) {
             firstWxAnnounced = true;
-            lastWxWarnAtMs = now;
             String firstMsg = buildBadWeatherWarning(info);
-            if (firstMsg == null) firstMsg = buildInitialWeatherSummary(info);
             if (firstMsg == null) return;
+            lastWxWarnAtMs = now;
             final String msg = firstMsg;
             if (immediate) actions.speakWeather(msg);
             else handler.postDelayed(() -> actions.speakWeather(msg), 4500);

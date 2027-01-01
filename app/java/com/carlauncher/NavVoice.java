@@ -76,11 +76,13 @@ final class NavVoice {
             tts = new TextToSpeech(ctx, status -> {
                 if (status == TextToSpeech.SUCCESS) {
                     try {
-                        tts.setLanguage(Locale.getDefault());
+                        int lr = tts.setLanguage(Locale.getDefault());
+                        if (lr < 0) lr = tts.setLanguage(Locale.US);
+                        if (lr < 0) tts.setLanguage(Locale.ENGLISH);
                         tts.setSpeechRate(1.02f);
                         if (android.os.Build.VERSION.SDK_INT >= 21) {
                             tts.setAudioAttributes(new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
                                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                     .build());
                         }
@@ -104,6 +106,16 @@ final class NavVoice {
         speak(text, urgent);
     }
 
+    private void requestDuckFocus() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.requestAudioFocus(null, android.media.AudioManager.STREAM_MUSIC,
+                        android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /** Queues a short status announcement (e.g. gear change) without dropping it on the 3.5s nav throttle. */
     synchronized void announceQueued(String text) {
         if (text == null || text.trim().isEmpty()) return;
@@ -114,9 +126,10 @@ final class NavVoice {
             return;
         }
         try {
+            requestDuckFocus();
             Bundle b = new Bundle();
-            b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,
-                    android.media.AudioManager.STREAM_MUSIC);
+            b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM,
+                    String.valueOf(android.media.AudioManager.STREAM_MUSIC));
             tts.speak(text, TextToSpeech.QUEUE_ADD, b, "nav_" + System.currentTimeMillis());
         } catch (Throwable ignored) {}
     }
@@ -132,9 +145,10 @@ final class NavVoice {
         }
         lastSpeakMs = now;
         try {
+            requestDuckFocus();
             Bundle b = new Bundle();
-            b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,
-                    android.media.AudioManager.STREAM_MUSIC);
+            b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM,
+                    String.valueOf(android.media.AudioManager.STREAM_MUSIC));
             tts.speak(text, urgent ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
                     b, "nav_" + now);
         } catch (Throwable ignored) {}

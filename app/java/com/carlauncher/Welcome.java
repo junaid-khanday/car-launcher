@@ -104,7 +104,9 @@ final class Welcome {
                     tts = new TextToSpeech(c.getApplicationContext(), status -> {
                         if (status == TextToSpeech.SUCCESS && tts != null) {
                             try {
-                                tts.setLanguage(Locale.getDefault());
+                                int lr = tts.setLanguage(Locale.getDefault());
+                                if (lr < 0) lr = tts.setLanguage(Locale.US);
+                                if (lr < 0) tts.setLanguage(Locale.ENGLISH);
                                 if (android.os.Build.VERSION.SDK_INT >= 21) {
                                     tts.setAudioAttributes(new AudioAttributes.Builder()
                                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -114,24 +116,34 @@ final class Welcome {
                                 ttsReady = true;
                                 String p = pendingTtsText;
                                 pendingTtsText = null;
-                                if (p != null) speakTts(p);
-                            } catch (Throwable ignored) {}
+                                if (p != null) speakTts(c, p);
+                            } catch (Throwable ignored) { playChime(); }
+                        } else {
+                            playChime();
                         }
                     });
                 } else if (ttsReady) {
-                    speakTts(text);
+                    speakTts(c, text);
                 } else {
                     pendingTtsText = text;
                 }
             } catch (Exception ignored) {
+                playChime();
             }
         }
     }
 
-    private static void speakTts(String text) {
+    private static void speakTts(Context c, String text) {
         if (tts == null || !ttsReady || text == null) return;
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) c.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.requestAudioFocus(null, android.media.AudioManager.STREAM_MUSIC,
+                        android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            }
+        } catch (Throwable ignored) {}
         android.os.Bundle b = new android.os.Bundle();
-        b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC);
+        b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM, String.valueOf(android.media.AudioManager.STREAM_MUSIC));
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, b, "welcome");
     }
 

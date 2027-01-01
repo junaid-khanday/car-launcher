@@ -101,27 +101,7 @@ final class Welcome {
                 if (tts == null) {
                     ttsReady = false;
                     pendingTtsText = text;
-                    tts = new TextToSpeech(c.getApplicationContext(), status -> {
-                        if (status == TextToSpeech.SUCCESS && tts != null) {
-                            try {
-                                int lr = tts.setLanguage(Locale.getDefault());
-                                if (lr < 0) lr = tts.setLanguage(Locale.US);
-                                if (lr < 0) tts.setLanguage(Locale.ENGLISH);
-                                if (android.os.Build.VERSION.SDK_INT >= 21) {
-                                    tts.setAudioAttributes(new AudioAttributes.Builder()
-                                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                            .build());
-                                }
-                                ttsReady = true;
-                                String p = pendingTtsText;
-                                pendingTtsText = null;
-                                if (p != null) speakTts(c, p);
-                            } catch (Throwable ignored) { playChime(); }
-                        } else {
-                            playChime();
-                        }
-                    });
+                    initTtsEngine(c.getApplicationContext(), null, 0);
                 } else if (ttsReady) {
                     speakTts(c, text);
                 } else {
@@ -133,8 +113,126 @@ final class Welcome {
         }
     }
 
+    private static void initTtsEngine(final Context appCtx, final java.util.List<TextToSpeech.EngineInfo> engines, final int idx) {
+        final String enginePkg = (engines != null && idx < engines.size()) ? engines.get(idx).name : null;
+        final TextToSpeech.OnInitListener onInit = status -> {
+            if (status == TextToSpeech.SUCCESS && tts != null) {
+                try {
+                    Locale loc = Locale.getDefault();
+                    if (tts.isLanguageAvailable(loc) < TextToSpeech.LANG_AVAILABLE) {
+                        loc = Locale.US;
+                        if (tts.isLanguageAvailable(loc) < TextToSpeech.LANG_AVAILABLE) loc = Locale.ENGLISH;
+                    }
+                    tts.setLanguage(loc);
+                    if (android.os.Build.VERSION.SDK_INT >= 21) {
+                        tts.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build());
+                    }
+                    tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                        @Override public void onStart(String utteranceId) {}
+                        @Override public void onDone(String utteranceId) {
+                            if ("welcome_wav".equals(utteranceId)) {
+                                main.post(() -> playWavFile(appCtx, new File(appCtx.getCacheDir(), "welcome_tts.wav")));
+                            }
+                        }
+                        @Override public void onError(String utteranceId) {
+                            if ("welcome_wav".equals(utteranceId)) {
+                                main.post(() -> speakTtsDirect(appCtx, pendingFallbackText != null ? pendingFallbackText : message(appCtx)));
+                            } else {
+                                playChime();
+                            }
+                        }
+                    });
+                    ttsReady = true;
+                    String p = pendingTtsText;
+                    pendingTtsText = null;
+                    if (p != null) speakTts(appCtx, p);
+                } catch (Throwable ignored) { playChime(); }
+            } else {
+                try { if (tts != null) tts.shutdown(); } catch (Throwable ignored) {}
+                tts = null;
+                ttsReady = false;
+                if (engines == null) {
+                    try {
+                        TextToSpeech probe = new TextToSpeech(appCtx, s -> {});
+                        java.util.List<TextToSpeech.EngineInfo> list = probe.getEngines();
+                        try { probe.shutdown(); } catch (Throwable ignored) {}
+                        if (list != null && !list.isEmpty()) {
+                            initTtsEngine(appCtx, list, 0);
+                            return;
+                        }
+                    } catch (Throwable ignored) {}
+                } else if (idx + 1 < engines.size()) {
+                    initTtsEngine(appCtx, engines, idx + 1);
+                    return;
+                }
+                playChime();
+            }
+        };
+        tts = enginePkg != null ? new TextToSpeech(appCtx, onInit, enginePkg) : new TextToSpeech(appCtx, onInit);
+    }
+
+    private static volatile String pendingFallbackText;
+
     private static void speakTts(Context c, String text) {
         if (tts == null || !ttsReady || text == null) return;
+        pendingFallbackText = text;
+        File wav = new File(c.getApplicationContext().getCacheDir(), "welcome_tts.wav");
+        try { if (wav.exists()) wav.delete(); } catch (Throwable ignored) {}
+        int res = TextToSpeech.ERROR;
+        try {
+            res = tts.synthesizeToFile(text, new android.os.Bundle(), wav, "welcome_wav");
+        } catch (Throwable ignored) {}
+        if (res != TextToSpeech.SUCCESS) {
+            speakTtsDirect(c, text);
+        }
+    }
+
+    private static void speakTtsDirect(Context c, String text) {
+        if (tts == null || !ttsReady || text == null) { playChime(); return; }
+        requestDuckFocus(c);
+        android.os.Bundle b = new android.os.Bundle();
+        b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM, String.valueOf(android.media.AudioManager.STREAM_MUSIC));
+        int res = tts.speak(text, TextToSpeech.QUEUE_FLUSH, b, "welcome_direct");
+        if (res != TextToSpeech.SUCCESS) playChime();
+    }
+
+    private static void playWavFile(Context c, File wav) {
+        if (!wav.exists() || wav.length() < 64) {
+            speakTtsDirect(c, pendingFallbackText != null ? pendingFallbackText : message(c));
+            return;
+        }
+        try {
+            requestDuckFocus(c);
+            if (player != null) { player.release(); player = null; }
+            player = new MediaPlayer();
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                player.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build());
+            }
+            player.setDataSource(wav.getAbsolutePath());
+            player.setOnCompletionListener(mp -> {
+                try { mp.release(); } catch (Throwable ignored) {}
+                if (player == mp) player = null;
+            });
+            player.setOnErrorListener((mp, w, e) -> {
+                try { mp.release(); } catch (Throwable ignored) {}
+                if (player == mp) player = null;
+                playChime();
+                return true;
+            });
+            player.prepare();
+            player.start();
+        } catch (Throwable ignored) {
+            playChime();
+        }
+    }
+
+    private static void requestDuckFocus(Context c) {
         try {
             android.media.AudioManager am = (android.media.AudioManager) c.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
             if (am != null) {
@@ -142,9 +240,6 @@ final class Welcome {
                         android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
             }
         } catch (Throwable ignored) {}
-        android.os.Bundle b = new android.os.Bundle();
-        b.putString(TextToSpeech.Engine.KEY_PARAM_STREAM, String.valueOf(android.media.AudioManager.STREAM_MUSIC));
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, b, "welcome");
     }
 
     /** Synthesizes a gentle, warm two-note automotive start-up chime (no bundled copyrighted audio). */

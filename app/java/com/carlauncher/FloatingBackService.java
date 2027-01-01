@@ -42,19 +42,28 @@ public final class FloatingBackService extends Service {
         @Override public void onReceive(Context c, Intent intent) {
             if (intent == null) return;
             String act = intent.getAction();
-            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+            if (Intent.ACTION_SCREEN_OFF.equals(act)
+                    || Intent.ACTION_POWER_DISCONNECTED.equals(act)
+                    || "com.tw.acc.off".equals(act)
+                    || "com.ts.main.ACC_OFF".equals(act)
+                    || "com.ts.MainUI.ACC_OFF".equals(act)
+                    || "com.tw.service.ACC_OFF".equals(act)
+                    || "com.autochips.acc.off".equals(act)
+                    || "com.xyauto.acc.off".equals(act)) {
                 Welcome.resetHeard();
                 return;
             }
-            if (Intent.ACTION_SCREEN_ON.equals(act)
-                    || Intent.ACTION_USER_PRESENT.equals(act)
-                    || Intent.ACTION_POWER_CONNECTED.equals(act)
-                    || "com.tw.acc.on".equals(act)
+            boolean explicitAccOn = "com.tw.acc.on".equals(act)
                     || "com.ts.main.ACC_ON".equals(act)
                     || "com.ts.MainUI.ACC_ON".equals(act)
                     || "com.tw.service.ACC_ON".equals(act)
                     || "com.autochips.acc.on".equals(act)
-                    || "com.xyauto.acc.on".equals(act)) {
+                    || "com.xyauto.acc.on".equals(act);
+            if (Intent.ACTION_SCREEN_ON.equals(act)
+                    || Intent.ACTION_USER_PRESENT.equals(act)
+                    || Intent.ACTION_POWER_CONNECTED.equals(act)
+                    || explicitAccOn) {
+                if (explicitAccOn) Welcome.resetHeard();
                 if (Prefs.bool(c, Prefs.OPEN_AT_START, true)) {
                     BootReceiver.scheduleBringHome(c);
                 }
@@ -105,12 +114,19 @@ public final class FloatingBackService extends Service {
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_USER_PRESENT);
         f.addAction(Intent.ACTION_POWER_CONNECTED);
+        f.addAction(Intent.ACTION_POWER_DISCONNECTED);
         f.addAction("com.tw.acc.on");
+        f.addAction("com.tw.acc.off");
         f.addAction("com.ts.main.ACC_ON");
+        f.addAction("com.ts.main.ACC_OFF");
         f.addAction("com.ts.MainUI.ACC_ON");
+        f.addAction("com.ts.MainUI.ACC_OFF");
         f.addAction("com.tw.service.ACC_ON");
+        f.addAction("com.tw.service.ACC_OFF");
         f.addAction("com.autochips.acc.on");
+        f.addAction("com.autochips.acc.off");
         f.addAction("com.xyauto.acc.on");
+        f.addAction("com.xyauto.acc.off");
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(wakeReceiver, f, Context.RECEIVER_EXPORTED);

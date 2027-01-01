@@ -89,6 +89,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
     };    private long lastMapNavHandoff;
     private long lastMapUserTap;
+    private long lastPausedAtMs;
     private String lastMapNavKey = "";
     private String pendingGeoSaveKey = null;
     private String pendingGeoSaveLabel = null;
@@ -187,6 +188,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @Override protected void onResume() {
         super.onResume();
         FloatingBackService.notifyActivity(true);
+        if (lastPausedAtMs > 0 && System.currentTimeMillis() - lastPausedAtMs >= 45_000L) {
+            Welcome.resetHeard();
+            Welcome.maybe(this);
+        }
         view.onResume();
         applyWindowMode();
         FloatingBackService.sync(this);
@@ -239,6 +244,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override protected void onPause() {
         FloatingBackService.notifyActivity(false);
+        lastPausedAtMs = System.currentTimeMillis();
         if (btMonitor != null) btMonitor.stop();
         try { unregisterReceiver(obdUpdateReceiver); } catch (Throwable ignored) {}
 

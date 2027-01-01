@@ -872,8 +872,43 @@ public final class SettingsActivity extends Activity {
     private String avgLabel() { float v = Prefs.flt(this, Prefs.CAR_AVG_MANUAL, 0f); return v > 0 ? String.format(java.util.Locale.US, "%.1f km/h (manual)", v) : "Auto (GPS)"; }
     private String nextRefuelLabel() { float v = Prefs.flt(this, Prefs.CAR_NEXT_REFUEL_KM, 0f); return v > 0 ? String.format(java.util.Locale.US, "%.0f km (ODO)", v) : "Not set"; }
 
-    private void editTank() { editFloatPref("Tank capacity (L)", Prefs.CAR_TANK_L, 0f); }
-    private void editFuelLeft() { editFloatPref("Fuel left (L)", Prefs.CAR_FUEL_L, 0f); }
+    private void editTank() {
+        float cur = Prefs.flt(this, Prefs.CAR_TANK_L, 0f);
+        iosValue("Tank capacity (L)", "Enter value", cur > 0 ? String.valueOf(cur) : "", DECIMAL,
+                FuelInput.decimal(-1f, false, false), s -> {
+            try {
+                float v = Float.parseFloat(s);
+                if (v <= 0f) return;
+                Prefs.setFlt(this, Prefs.CAR_TANK_L, v);
+                float fuel = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
+                if (fuel > v) {
+                    Prefs.setFlt(this, Prefs.CAR_FUEL_L, v);
+                    Toast.makeText(this, String.format(java.util.Locale.US,
+                            "Fuel left reduced to tank capacity (%.1f L)", v), Toast.LENGTH_LONG).show();
+                }
+            } catch (Exception ignored) {}
+            rebuild();
+        });
+    }
+    private void editFuelLeft() {
+        float cur = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
+        final float cap = Prefs.tankCapacity(this);
+        iosValue("Fuel left (L)", cap > 0f
+                ? String.format(java.util.Locale.US, "0 – %.1f L", cap) : "Enter value",
+                cur > 0 ? String.valueOf(cur) : "", DECIMAL,
+                FuelInput.decimal(cap > 0f ? cap : -1f, true, false), s -> {
+            try {
+                float v = Math.max(0f, Float.parseFloat(s));
+                if (cap > 0f && v > cap) {
+                    v = cap;
+                    Toast.makeText(this, String.format(java.util.Locale.US,
+                            "Fuel left cannot exceed tank capacity (%.1f L)", cap), Toast.LENGTH_LONG).show();
+                }
+                Prefs.setFlt(this, Prefs.CAR_FUEL_L, v);
+            } catch (Exception ignored) {}
+            rebuild();
+        });
+    }
     private void editAvg() { editFloatPref("Manual avg speed (km/h, 0=auto)", Prefs.CAR_AVG_MANUAL, 0f); }
     private void editNextRefuel() { editFloatPref("Next refuel at ODO (km, 0=unset)", Prefs.CAR_NEXT_REFUEL_KM, 0f); }
     private void editOdo() {
@@ -1103,7 +1138,13 @@ public final class SettingsActivity extends Activity {
     }
 
     private void iosValue(String title, String hint, String initial, int inputType, SaveAction onSave) {
+        iosValue(title, hint, initial, inputType, null, onSave);
+    }
+
+    private void iosValue(String title, String hint, String initial, int inputType,
+                          android.text.InputFilter filter, SaveAction onSave) {
         final EditText et = iosInput(hint, initial, inputType);
+        if (filter != null) et.setFilters(new android.text.InputFilter[]{filter});
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(et);

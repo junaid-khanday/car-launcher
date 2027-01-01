@@ -54,8 +54,10 @@ final class WeatherClient {
         i.temp = cachedTemp();
         i.aqi = Prefs.str(c, Prefs.WX_AQI, "");
         i.wind = Prefs.str(c, Prefs.WX_WIND, "");
-        i.alert = Prefs.str(c, Prefs.WX_ALERT, "");
-        i.place = Prefs.str(c, Prefs.WX_PLACE, "");
+        String al = Prefs.str(c, Prefs.WX_ALERT, "");
+        i.alert = al.toLowerCase(java.util.Locale.US).contains("unhealthy air") ? "" : al;
+        String pl = Prefs.str(c, Prefs.WX_PLACE, "");
+        i.place = pl.toLowerCase(java.util.Locale.US).contains("unnamed") ? "" : pl;
         i.code = Prefs.integer(c, Prefs.WX_CODE, -1);
         i.aqiNum = Prefs.integer(c, Prefs.WX_AQI_NUM, -1);
         i.envType = Prefs.integer(c, Prefs.WX_ENV, ENV_OPEN);
@@ -94,7 +96,7 @@ final class WeatherClient {
                     i.envType = fetchEnvType(la, lo, Prefs.integer(c, Prefs.WX_ENV, ENV_OPEN));
                     String place = Prefs.str(c, Prefs.WX_PLACE, "");
                     if (needPlace) {
-                        String p = fetchPlaceName(la, lo);
+                        String p = fetchPlaceName(c, la, lo);
                         if (p != null && !p.isEmpty()) place = p;
                     }
                     i.place = place;
@@ -157,7 +159,6 @@ final class WeatherClient {
             int aqi = (int) Math.round(a.optDouble("us_aqi", -1));
             i.aqiNum = aqi;
             if (aqi >= 0) i.aqi = "AQI " + aqi + " · PM2.5 " + Math.round(a.optDouble("pm2_5", 0));
-            if (aqi > 150 && i.alert.isEmpty()) i.alert = "Unhealthy air (AQI " + aqi + ")";
         }
         return i;
     }
@@ -186,23 +187,52 @@ final class WeatherClient {
         return "Cloudy";
     }
 
-    /** Reverse-geocodes coordinates to a short place name (best effort, offline-safe). */
-    private static String fetchPlaceName(double lat, double lon) {
+    /** Reverse-geocodes coordinates to a short place name (Android Geocoder first, OSM Nominatim fallback). */
+    private static String fetchPlaceName(Context c, double lat, double lon) {
         try {
-            // zoom=16 gives a more local name (village/neighbourhood) than zoom=14.
+            if (android.location.Geocoder.isPresent()) {
+                android.location.Geocoder g = new android.location.Geocoder(c, java.util.Locale.ENGLISH);
+                java.util.List<android.location.Address> list = g.getFromLocation(lat, lon, 1);
+                if (list != null && !list.isEmpty()) {
+                    android.location.Address a = list.get(0);
+                    String road = a.getThoroughfare() == null ? "" : a.getThoroughfare().trim();
+                    String[] candidates = {a.getSubLocality(), a.getLocality(), a.getSubAdminArea(), a.getAdminArea()};
+                    for (String cand : candidates) {
+                        if (cand == null) continue;
+                        String s = cand.trim();
+                        if (s.isEmpty() || s.equalsIgnoreCase(road) || s.contains("+")
+                                || s.matches("^[0-9\\s-]+$")
+                                || s.toLowerCase(java.util.Locale.US).contains("unnamed")
+                                || s.toLowerCase(java.util.Locale.US).endsWith(" road")
+                                || s.toLowerCase(java.util.Locale.US).endsWith(" rd")) continue;
+                        if (s.length() > 28) s = s.substring(0, 28).trim();
+                        return s;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            String bdc = get("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=" + lat
+                    + "&longitude=" + lon + "&localityLanguage=en");
+            JSONObject broot = new JSONObject(bdc);
+            String bname = firstNonEmpty(broot, "locality", "city", "principalSubdivision");
+            if (bname != null && !bname.isEmpty()) {
+                bname = bname.trim();
+                if (bname.length() > 28) bname = bname.substring(0, 28).trim();
+                return bname;
+            }
+        } catch (Throwable ignored) {}
+        try {
             String url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=" + lat
-                    + "&lon=" + lon + "&zoom=16&addressdetails=1&accept-language=en";
+                    + "&lon=" + lon + "&zoom=14&addressdetails=1&accept-language=en";
             String json = get(url);
             JSONObject root = new JSONObject(json);
             JSONObject addr = root.optJSONObject("address");
             if (addr != null) {
-                // Prefer the most local name first so the card shows the immediate area.
                 String name = firstNonEmpty(addr,
-                        "hamlet", "village", "neighbourhood", "quarter", "suburb", "locality",
-                        "city_district", "town", "city", "municipality", "county", "state_district", "state");
-                if (name == null || name.isEmpty()) name = firstNonEmpty(addr, "road", "amenity", "building");
-                if (name == null || name.isEmpty()) name = root.optString("name", "");
-                if (name != null) {
+                        "village", "town", "suburb", "city_district", "hamlet", "neighbourhood", "locality",
+                        "city", "municipality", "county", "state_district", "state");
+                if (name != null && !name.isEmpty()) {
                     name = name.trim();
                     if (name.length() > 28) name = name.substring(0, 28).trim();
                     return name;

@@ -237,6 +237,8 @@ final class TripTracker implements LocationListener {
                     Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
                     Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
                 } else {
+                    String key = Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new Date(now));
+                    Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + dist);
                     Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
                     Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
                 }

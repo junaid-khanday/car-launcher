@@ -86,6 +86,7 @@ final class Prefs {
     static final String ROAD_SPEED_LIMIT = "road_speed_limit";
     static final String CRASH = "crash";
     static final String CRASH_AT = "crash_at";
+    static final String LOW_FUEL_VOICE_AT = "low_fuel_voice_at"; // last low-fuel announcement time
 
     private Prefs() {}
 
@@ -103,6 +104,14 @@ final class Prefs {
     static void setLng(Context c, String key, long val) { sp(c).edit().putLong(key, val).apply(); }
     static float flt(Context c, String key, float def) { return sp(c).getFloat(key, def); }
     static void setFlt(Context c, String key, float val) { sp(c).edit().putFloat(key, val).apply(); }
+    static boolean has(Context c, String key) { return sp(c).contains(key); }
+
+    /** Effective tank capacity in liters (stored value, or the car preset's spec). */
+    static float tankCapacity(Context c) {
+        float tank = flt(c, CAR_TANK_L, 0f);
+        if (tank <= 0f) tank = CarPresets.get(str(c, CAR_MODEL, "swift")).tankL;
+        return tank;
+    }
 
     static int effectiveSpeedLimit(Context c) {
         if (bool(c, AUTO_SPEED_LIMIT, true)) {

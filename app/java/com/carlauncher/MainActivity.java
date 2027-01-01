@@ -343,12 +343,15 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 float tank = Prefs.flt(this, Prefs.CAR_TANK_L, preset.tankL);
                 float cur = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
                 float nf = cur + add;
-                if (tank > 0f) nf = Math.min(tank, nf);
-                Prefs.setFlt(this, Prefs.CAR_FUEL_L, Math.max(0f, nf));
-                float mileage = Prefs.flt(this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
-                float next = Prefs.flt(this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
-                if (next > 0f && next <= trip.odoKm() && mileage > 0f) {
-                    Prefs.setFlt(this, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (nf * mileage));
+                if (tank > 0f && nf > tank) {
+                    Toast.makeText(this, "Refuel exceeds tank capacity — fuel unchanged", Toast.LENGTH_SHORT).show();
+                } else {
+                    Prefs.setFlt(this, Prefs.CAR_FUEL_L, Math.max(0f, nf));
+                    float mileage = Prefs.flt(this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
+                    float next = Prefs.flt(this, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+                    if (next > 0f && next <= trip.odoKm() && mileage > 0f) {
+                        Prefs.setFlt(this, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (nf * mileage));
+                    }
                 }
                 changed = true;
             }
@@ -428,6 +431,24 @@ public final class MainActivity extends android.app.Activity implements HomeView
             speedTrend = -1;
         }
         lastAlertSpeed = speed;
+
+        // Low fuel warning announcement (<= 4.5 L or <= 15% of tank, 10-min cooldown, resets on refuel)
+        boolean fuelSet = Prefs.has(this, Prefs.CAR_FUEL_L);
+        float tank = Prefs.flt(this, Prefs.CAR_TANK_L, 0f);
+        if (tank <= 0f) tank = CarPresets.get(Prefs.str(this, Prefs.CAR_MODEL, "swift")).tankL;
+        float fuelNow = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
+        boolean lowFuel = fuelSet && tank > 0f && (fuelNow <= 4.5f || (fuelNow / tank) <= 0.15f);
+        if (lowFuel) {
+            long nowMs = System.currentTimeMillis();
+            long lastLowFuelVoiceMs = Prefs.lng(this, Prefs.LOW_FUEL_VOICE_AT, 0L);
+            if (nowMs - lastLowFuelVoiceMs >= 10L * 60_000L) {
+                Prefs.setLng(this, Prefs.LOW_FUEL_VOICE_AT, nowMs);
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announceQueued("Low fuel warning. Please refuel soon.");
+            }
+        } else if (fuelSet && tank > 0f && fuelNow > 5.0f && (fuelNow / tank) > 0.16f) {
+            Prefs.setLng(this, Prefs.LOW_FUEL_VOICE_AT, 0L);
+        }
 
         if (trip.hasCoords()) {
             WeatherClient.refreshRoadSpeedLimit(this, trip.latitude(), trip.longitude(), limitKmh -> {
@@ -1446,11 +1467,56 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override public void openFullMap(String destOrQuery) {
-        openInCardMap(destOrQuery);
-        if (mapOpen && !mapFullscreen) toggleMapFullscreen();
+        launchGoogleMapsApp(destOrQuery);
     }
 
     @Override public void openInCardMap(String destOrQuery) {
+        launchGoogleMapsApp(destOrQuery);
+    }
+
+    private void launchGoogleMapsApp(String destOrQuery) {
+        closeInCardMap();
+        try {
+            Intent intent;
+            if (destOrQuery != null && destOrQuery.startsWith("search:")) {
+                String q = destOrQuery.substring("search:".length()).trim();
+                intent = new Intent(Intent.ACTION_VIEW,
+                        android.net.Uri.parse("geo:0,0?q=" + android.net.Uri.encode(q)));
+                intent.setPackage("com.google.android.apps.maps");
+            } else if (destOrQuery != null && !destOrQuery.trim().isEmpty()) {
+                String dest = destOrQuery.trim();
+                if (dest.startsWith("geo:")) {
+                    int qi = dest.indexOf("q=");
+                    dest = qi >= 0 ? android.net.Uri.decode(dest.substring(qi + 2)) : dest.substring(4);
+                }
+                intent = new Intent(Intent.ACTION_VIEW,
+                        android.net.Uri.parse("google.navigation:q=" + android.net.Uri.encode(dest)));
+                intent.setPackage("com.google.android.apps.maps");
+            } else {
+                intent = getPackageManager().getLaunchIntentForPackage("com.google.android.apps.maps");
+                if (intent == null) {
+                    intent = Shortcuts.maps(this);
+                }
+                if (intent == null) {
+                    intent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q="));
+                }
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable e) {
+            try {
+                Intent fallback = Shortcuts.maps(this);
+                if (fallback != null) {
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(fallback);
+                    return;
+                }
+            } catch (Throwable ignored) {}
+            Toast.makeText(this, "Google Maps app not found", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openInCardWebMapLegacyUnused(String destOrQuery) {
         if (!Prefs.internetAvailable(this)) {
             Toast.makeText(this, "Offline build ÃŽâ€œÃƒâ€¡ÃƒÂ¶ internet disabled", Toast.LENGTH_SHORT).show();
             return;
@@ -1915,8 +1981,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         } else {
             q = "https://www.google.com/search?q=air+quality+near+me";
         }
-        openInCardMap(null);
-        if (mapWeb != null) mapWeb.loadUrl(q);
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(q))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable ignored) {}
     }
     @Override public void openWeatherPage() {
         String region = Prefs.str(this, Prefs.REGION, "").trim();
@@ -1930,8 +1998,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         } else {
             q = "https://www.google.com/search?q=weather";
         }
-        openInCardMap(null);
-        if (mapWeb != null) mapWeb.loadUrl(q);
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(q))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable ignored) {}
     }
 
     @Override public void beginPickGeo(final String prefKey, final String label) {

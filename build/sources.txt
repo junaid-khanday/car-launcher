@@ -12,6 +12,7 @@ D:\car-launcher\app\java\com\carlauncher\DriveService.java
 D:\car-launcher\app\java\com\carlauncher\EngineActivity.java
 D:\car-launcher\app\java\com\carlauncher\Faults.java
 D:\car-launcher\app\java\com\carlauncher\FloatingBackService.java
+D:\car-launcher\app\java\com\carlauncher\FuelInput.java
 D:\car-launcher\app\java\com\carlauncher\HomeView.java
 D:\car-launcher\app\java\com\carlauncher\MainActivity.java
 D:\car-launcher\app\java\com\carlauncher\MediaHub.java

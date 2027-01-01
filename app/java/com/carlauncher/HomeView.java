@@ -1726,6 +1726,24 @@ final class HomeView extends View {
         switch (t) {
             case HIT_GAUGE:
                 if (gauge.inIntro()) { gauge.skipIntro(); break; }
+                if (gauge.statsNavPrevRect().contains(x, y)) {
+                    gauge.prevStatsPage(c);
+                    invalidate();
+                    break;
+                }
+                if (gauge.statsNavNextRect().contains(x, y)) {
+                    gauge.nextStatsPage(c);
+                    invalidate();
+                    break;
+                }
+                if (gauge.tripStatRect().contains(x, y)) {
+                    showTripEditPopup(gauge.statsPage() == 1);
+                    break;
+                }
+                if (gauge.fuelStatRect().contains(x, y)) {
+                    showFuelEditPopup();
+                    break;
+                }
                 if (gauge.gearVoiceRect().contains(x, y)) {
                     actions.toggleGearVoice();
                     Toast.makeText(c, actions.isGearVoiceEnabled() ? "Gear voice on" : "Gear voice off", Toast.LENGTH_SHORT).show();
@@ -1899,6 +1917,246 @@ final class HomeView extends View {
 
     private void launchSearch(String query) {
         actions.openInCardMap("search:" + query);
+    }
+
+    private void showTripEditPopup(final boolean isTripB) {
+        final String title = isTripB ? "Trip B" : "Trip A";
+        final float cur = isTripB ? trip.tripBKm() : trip.tripAKm();
+        showStyledValuePopup(title, "Distance in km", String.format(java.util.Locale.US, "%.1f", cur),
+                null, "km", true, false, 0f, 0f, null, val -> {
+                    if (isTripB) trip.setTripBKm(val);
+                    else trip.setTripAKm(val);
+                    invalidate();
+                }, () -> {
+                    if (isTripB) trip.resetTripB();
+                    else trip.resetTripA();
+                    invalidate();
+                });
+    }
+
+    private void showFuelEditPopup() {
+        float tank = Prefs.tankCapacity(c);
+        final float maxTank = tank > 0f ? tank : 37f;
+        final float cur = Math.min(maxTank, Math.max(0f, Prefs.flt(c, Prefs.CAR_FUEL_L, 0f)));
+        String sub = String.format(java.util.Locale.US, "Current: %.1f / %.0f L  ·  Enter litres to refuel", cur, maxTank);
+        String warning = cur >= maxTank - 0.05f
+                ? String.format(java.util.Locale.US, "Tank is full (%.0f L) — cannot add fuel; current fuel is kept.", maxTank)
+                : (cur > 0f ? String.format(java.util.Locale.US,
+                        "Tank already has %.1f L — you can add up to %.1f L (capacity %.0f L).", cur, maxTank - cur, maxTank) : null);
+        showStyledValuePopup("Refuel", sub, "", "0.0", "L", false, true, cur, maxTank, warning, val -> {
+            float nextFuel = Math.max(0f, val);
+            Prefs.setFlt(c, Prefs.CAR_FUEL_L, nextFuel);
+            if (nextFuel > 5.0f && maxTank > 0f && (nextFuel / maxTank) > 0.16f) {
+                Prefs.setLng(c, Prefs.LOW_FUEL_VOICE_AT, 0L);
+            }
+            float mileage = Prefs.flt(c, Prefs.CAR_MILEAGE,
+                    CarPresets.get(Prefs.str(c, Prefs.CAR_MODEL, "swift")).mileageKmpl);
+            float next = Prefs.flt(c, Prefs.CAR_NEXT_REFUEL_KM, 0f);
+            if (next > 0f && next <= trip.odoKm() && mileage > 0f) {
+                Prefs.setFlt(c, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (nextFuel * mileage));
+            }
+            invalidate();
+        }, null);
+    }
+
+    private interface FloatConsumer { void accept(float v); }
+
+    private static float parseLitres(String s) {
+        try {
+            float v = Float.parseFloat(s.trim());
+            return (Float.isNaN(v) || Float.isInfinite(v) || v < 0f) ? -1f : v;
+        } catch (Throwable ignored) { return -1f; }
+    }
+
+    private void showStyledValuePopup(String title, String subtitle, String initial, String hint, String unit,
+                                      boolean showReset, boolean isAddFuel, final float currentFuel, final float maxTank,
+                                      String warning, FloatConsumer onSave, Runnable onReset) {
+        ThemePalette pal = ThemePalette.of(c);
+        android.widget.LinearLayout card = new android.widget.LinearLayout(c);
+        card.setOrientation(android.widget.LinearLayout.VERTICAL);
+        card.setPadding((int) dp(20), (int) dp(18), (int) dp(20), (int) dp(16));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(pal.card);
+        bg.setCornerRadius(dp(20));
+        bg.setStroke((int) dp(1), pal.night ? 0x33FFFFFF : 0x1A000000);
+        card.setBackground(bg);
+
+        android.widget.TextView tvTitle = new android.widget.TextView(c);
+        tvTitle.setText(title);
+        tvTitle.setTextSize(19);
+        tvTitle.setTextColor(pal.fg);
+        tvTitle.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        card.addView(tvTitle);
+
+        android.widget.TextView tvSub = new android.widget.TextView(c);
+        tvSub.setText(subtitle);
+        tvSub.setTextSize(12);
+        tvSub.setTextColor(pal.sub);
+        tvSub.setPadding(0, (int) dp(2), 0, (int) dp(8));
+        card.addView(tvSub);
+
+        if (warning != null) {
+            android.widget.TextView warnTv = new android.widget.TextView(c);
+            warnTv.setText(warning);
+            warnTv.setTextSize(12);
+            warnTv.setTextColor(0xFFFF9F0A);
+            warnTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+            warnTv.setPadding(0, 0, 0, (int) dp(10));
+            card.addView(warnTv);
+        }
+
+        android.widget.LinearLayout inputRow = new android.widget.LinearLayout(c);
+        inputRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        inputRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        inputRow.setPadding((int) dp(14), (int) dp(10), (int) dp(14), (int) dp(10));
+        android.graphics.drawable.GradientDrawable inBg = new android.graphics.drawable.GradientDrawable();
+        inBg.setColor(pal.night ? 0xFF1C1C1E : 0xFFF2F2F7);
+        inBg.setCornerRadius(dp(14));
+        inBg.setStroke((int) dp(1.2f), pal.accent);
+        inputRow.setBackground(inBg);
+
+        if (isAddFuel) {
+            android.widget.TextView plusTv = new android.widget.TextView(c);
+            plusTv.setText("+");
+            plusTv.setTextSize(22);
+            plusTv.setTextColor(pal.accent);
+            plusTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+            plusTv.setPadding(0, 0, (int) dp(6), 0);
+            inputRow.addView(plusTv);
+        }
+
+        final android.widget.EditText et = new android.widget.EditText(c);
+        et.setBackground(null);
+        et.setTextColor(pal.fg);
+        et.setHintTextColor(pal.sub);
+        et.setTextSize(22);
+        et.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        if (isAddFuel) {
+            et.setFilters(new android.text.InputFilter[]{
+                    FuelInput.decimal(Math.max(0f, maxTank - currentFuel), false, true)
+            });
+        }
+        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        et.setSingleLine(true);
+        if (hint != null) et.setHint(hint);
+        et.setText(initial);
+        et.setSelection(et.getText().length());
+        et.setPadding(0, 0, (int) dp(8), 0);
+        inputRow.addView(et, new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        android.widget.TextView tvUnit = new android.widget.TextView(c);
+        tvUnit.setText(unit);
+        tvUnit.setTextSize(15);
+        tvUnit.setTextColor(pal.sub);
+        tvUnit.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        inputRow.addView(tvUnit);
+        card.addView(inputRow);
+
+        final android.widget.TextView errTv = new android.widget.TextView(c);
+        errTv.setTextSize(12);
+        errTv.setTextColor(0xFFFF453A);
+        errTv.setText("Wrong value — enter litres to add (e.g. 10). Fuel unchanged.");
+        final String overCapacityErr = String.format(java.util.Locale.US,
+                "Exceeds tank capacity (%.0f L) — no fuel added, current fuel kept.", maxTank);
+        errTv.setPadding((int) dp(4), (int) dp(8), 0, 0);
+        errTv.setVisibility(android.view.View.GONE);
+        card.addView(errTv);
+
+        final android.widget.TextView previewTv = isAddFuel ? new android.widget.TextView(c) : null;
+        if (isAddFuel && previewTv != null) {
+            previewTv.setText(String.format(java.util.Locale.US, "New total: %.1f / %.0f L", currentFuel, maxTank));
+            previewTv.setTextSize(13);
+            previewTv.setTextColor(pal.accent);
+            previewTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+            previewTv.setPadding((int) dp(4), (int) dp(8), 0, 0);
+            card.addView(previewTv);
+            et.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(android.text.Editable s) {
+                    errTv.setVisibility(android.view.View.GONE);
+                    float add = parseLitres(s.toString());
+                    if (add < 0f) {
+                        previewTv.setTextColor(pal.sub);
+                        previewTv.setText("Enter litres to add (e.g. 10)");
+                        return;
+                    }
+                    float sum = currentFuel + add;
+                    if (maxTank > 0f && sum > maxTank) {
+                        previewTv.setTextColor(0xFFFF453A);
+                        previewTv.setText("Exceeds capacity — no fuel will be added");
+                    } else {
+                        previewTv.setTextColor(pal.accent);
+                        previewTv.setText(String.format(java.util.Locale.US, "New total: %.1f / %.0f L", sum, maxTank));
+                    }
+                }
+            });
+        }
+
+        android.widget.LinearLayout btnRow = new android.widget.LinearLayout(c);
+        btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        btnRow.setGravity(android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
+        android.widget.LinearLayout.LayoutParams brLp = new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = (int) dp(14);
+        card.addView(btnRow, brLp);
+
+        final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(c).setView(card).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            dlg.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+
+        if (showReset && onReset != null) {
+            android.widget.TextView rst = styledPopupBtn("Reset 0", 0xFFFF453A, pal.night ? 0x22FF453A : 0x18FF3B30);
+            rst.setOnClickListener(v -> { onReset.run(); dlg.dismiss(); });
+            android.widget.LinearLayout.LayoutParams rlp = new android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.rightMargin = (int) dp(8);
+            btnRow.addView(rst, rlp);
+        }
+
+        android.widget.TextView cancel = styledPopupBtn("Cancel", pal.sub, pal.night ? 0xFF2C2C2E : 0xFFE5E5EA);
+        cancel.setOnClickListener(v -> dlg.dismiss());
+        android.widget.LinearLayout.LayoutParams clp = new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.rightMargin = (int) dp(8);
+        btnRow.addView(cancel, clp);
+
+        android.widget.TextView save = styledPopupBtn(isAddFuel ? "Refuel" : "Save", 0xFFFFFFFF, pal.accent);
+        save.setOnClickListener(v -> {
+            float val = parseLitres(et.getText().toString());
+            if (val < 0f || (isAddFuel && val <= 0f)) {
+                errTv.setVisibility(android.view.View.VISIBLE);
+                return;
+            }
+            float next = isAddFuel ? (currentFuel + val) : val;
+            if (isAddFuel && maxTank > 0f && next > maxTank + 0.001f) {
+                errTv.setText(overCapacityErr);
+                errTv.setVisibility(android.view.View.VISIBLE);
+                return;
+            }
+            onSave.accept(next);
+            dlg.dismiss();
+        });
+        btnRow.addView(save);
+        dlg.show();
+    }
+
+    private android.widget.TextView styledPopupBtn(String label, int fgColor, int bgColor) {
+        android.widget.TextView tv = new android.widget.TextView(c);
+        tv.setText(label);
+        tv.setTextSize(14);
+        tv.setTextColor(fgColor);
+        tv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        tv.setPadding((int) dp(16), (int) dp(9), (int) dp(16), (int) dp(9));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(12));
+        tv.setBackground(bg);
+        return tv;
     }
 
     private void showGeoPrompt(final String key, final String title) {

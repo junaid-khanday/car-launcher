@@ -20,20 +20,21 @@ public final class R {
     public static final int v_dn_2=0x7f030001;
     public static final int v_dn_3=0x7f030002;
     public static final int v_dn_4=0x7f030003;
-    public static final int v_reverse=0x7f030004;
-    public static final int v_speed=0x7f030005;
-    public static final int v_up_1=0x7f030006;
-    public static final int v_up_2=0x7f030007;
-    public static final int v_up_3=0x7f030008;
-    public static final int v_up_4=0x7f030009;
-    public static final int v_up_5=0x7f03000a;
-    public static final int v_welcome=0x7f03000b;
-    public static final int v_wx_avalanche=0x7f03000c;
-    public static final int v_wx_fog=0x7f03000d;
-    public static final int v_wx_ice=0x7f03000e;
-    public static final int v_wx_rain=0x7f03000f;
-    public static final int v_wx_snow=0x7f030010;
-    public static final int v_wx_storm=0x7f030011;
+    public static final int v_low_fuel=0x7f030004;
+    public static final int v_reverse=0x7f030005;
+    public static final int v_speed=0x7f030006;
+    public static final int v_up_1=0x7f030007;
+    public static final int v_up_2=0x7f030008;
+    public static final int v_up_3=0x7f030009;
+    public static final int v_up_4=0x7f03000a;
+    public static final int v_up_5=0x7f03000b;
+    public static final int v_welcome=0x7f03000c;
+    public static final int v_wx_avalanche=0x7f03000d;
+    public static final int v_wx_fog=0x7f03000e;
+    public static final int v_wx_ice=0x7f03000f;
+    public static final int v_wx_rain=0x7f030010;
+    public static final int v_wx_snow=0x7f030011;
+    public static final int v_wx_storm=0x7f030012;
   }
   public static final class string {
     public static final int app_name=0x7f040000;

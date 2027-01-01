@@ -12,6 +12,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.Locale;
 
@@ -113,8 +114,8 @@ public final class OdoEditorActivity extends Activity {
         float fuel = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
         float mileage = Prefs.flt(this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
         float range = (mileage > 0 && fuel > 0) ? mileage * fuel : 0f;
-        addValueRow("Fuel left", fuel > 0 ? String.format(Locale.US, "%.1f L", fuel) : "Not set", "Current fuel in tank", () -> editPrefFloat("Fuel left (L)", Prefs.CAR_FUEL_L, 0f));
-        addValueRow("Tank capacity", tank > 0 ? String.format(Locale.US, "%.1f L", tank) : "Not set", "Car tank capacity", () -> editPrefFloat("Tank capacity (L)", Prefs.CAR_TANK_L, preset.tankL));
+        addValueRow("Fuel left", fuel > 0 ? String.format(Locale.US, "%.1f L", fuel) : "Not set", "Current fuel in tank (max tank capacity)", () -> editFuelLeft());
+        addValueRow("Tank capacity", tank > 0 ? String.format(Locale.US, "%.1f L", tank) : "Not set", "Car tank capacity", () -> editTankCapacity());
         addValueRow("Mileage (avg)", mileage > 0 ? String.format(Locale.US, "%.1f km/l", mileage) : "Not set", "From your car / manual", () -> editPrefFloat("Mileage (km/l)", Prefs.CAR_MILEAGE, preset.mileageKmpl));
         addValueRow("Range (calculated)", range > 0 ? String.format(Locale.US, "%.0f km", range) : "--", "Calculated: mileage × fuel left", null);
 
@@ -235,9 +236,42 @@ public final class OdoEditorActivity extends Activity {
                 .setNegativeButton("Cancel", null).show();
     }
 
+    private void editFuelLeft() {
+        float cur = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
+        final float cap = Prefs.tankCapacity(this);
+        editFloat("Fuel left (L)", cur, FuelInput.decimal(cap > 0f ? cap : -1f, true, false), v -> {
+            if (cap > 0f && v > cap) {
+                v = cap;
+                Toast.makeText(this, String.format(Locale.US,
+                        "Fuel left cannot exceed tank capacity (%.1f L)", cap), Toast.LENGTH_LONG).show();
+            }
+            Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_FUEL_L, Math.max(0f, v));
+            rebuild();
+        });
+    }
+
+    private void editTankCapacity() {
+        float cur = Prefs.flt(this, Prefs.CAR_TANK_L, 0f);
+        editFloat("Tank capacity (L)", cur, FuelInput.decimal(-1f, false, false), v -> {
+            if (v <= 0f) return;
+            Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_TANK_L, v);
+            float fuel = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
+            if (fuel > v) {
+                Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_FUEL_L, v);
+                Toast.makeText(this, String.format(Locale.US,
+                        "Fuel left reduced to tank capacity (%.1f L)", v), Toast.LENGTH_LONG).show();
+            }
+            rebuild();
+        });
+    }
+
     private void addFuel() {
         final EditText et = numField("");
         et.setHint("Liters to add (e.g. 10)");
+        et.setFilters(new android.text.InputFilter[]{
+                FuelInput.decimal(Math.max(0f, Prefs.tankCapacity(this) - Prefs.flt(this, Prefs.CAR_FUEL_L, 0f)),
+                        false, true)
+        });
         new AlertDialog.Builder(this).setTitle("Add fuel (L)").setView(pad(et))
                 .setPositiveButton("Add", (d, w) -> {
                     try {
@@ -247,7 +281,12 @@ public final class OdoEditorActivity extends Activity {
                         float tank = Prefs.flt(this, Prefs.CAR_TANK_L, preset.tankL);
                         float cur = Prefs.flt(this, Prefs.CAR_FUEL_L, 0f);
                         float nf = cur + add;
-                        if (tank > 0f) nf = Math.min(tank, nf);
+                        if (tank > 0f && nf > tank) {
+                            Toast.makeText(this, String.format(Locale.US,
+                                    "Cannot add %.1f L — exceeds tank capacity (%.0f L). Fuel unchanged.",
+                                    add, tank), Toast.LENGTH_LONG).show();
+                            return;
+                        }
                         Prefs.setFlt(OdoEditorActivity.this, Prefs.CAR_FUEL_L, Math.max(0f, nf));
                         // if next refuel target was set/ reached, push it forward based on new range
                         float mileage = Prefs.flt(OdoEditorActivity.this, Prefs.CAR_MILEAGE, preset.mileageKmpl);
@@ -298,7 +337,11 @@ public final class OdoEditorActivity extends Activity {
 
     private interface FloatCb { void onVal(float v); }
     private void editFloat(String title, float current, final FloatCb cb) {
+        editFloat(title, current, null, cb);
+    }
+    private void editFloat(String title, float current, android.text.InputFilter filter, final FloatCb cb) {
         final EditText et = numField(current > 0 ? String.format(Locale.US, "%.1f", current) : "");
+        if (filter != null) et.setFilters(new android.text.InputFilter[]{filter});
         new AlertDialog.Builder(this).setTitle(title).setView(pad(et))
                 .setPositiveButton("Save", (d, w) -> {
                     try {

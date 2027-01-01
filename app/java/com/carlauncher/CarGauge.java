@@ -42,6 +42,11 @@ final class CarGauge {
     private final RectF carDst = new RectF();
     private final RectF gearBox = new RectF();
     private final RectF gearVoiceRect = new RectF();
+    private final RectF statsNavPrevRect = new RectF();
+    private final RectF statsNavNextRect = new RectF();
+    private final RectF tripStatRect = new RectF();
+    private final RectF fuelStatRect = new RectF();
+    private int statsPage;
     private long introStart;
     private float shownSpeedKmh;
     private long lastDrawMs;
@@ -51,6 +56,7 @@ final class CarGauge {
     CarGauge(Context c) {
         this.c = c.getApplicationContext();
         this.art = new CarArt(c);
+        this.statsPage = Math.max(0, Math.min(3, Prefs.integer(this.c, "odo_stats_page", 0)));
     }
 
     void startIntro(boolean enabled) {
@@ -66,6 +72,19 @@ final class CarGauge {
     void release() {}
 
     RectF gearVoiceRect() { return gearVoiceRect; }
+    RectF statsNavPrevRect() { return statsNavPrevRect; }
+    RectF statsNavNextRect() { return statsNavNextRect; }
+    RectF tripStatRect() { return tripStatRect; }
+    RectF fuelStatRect() { return fuelStatRect; }
+    int statsPage() { return statsPage; }
+    void nextStatsPage(Context ctx) {
+        statsPage = (statsPage + 1) % 4;
+        Prefs.setInt(ctx, "odo_stats_page", statsPage);
+    }
+    void prevStatsPage(Context ctx) {
+        statsPage = (statsPage + 3) % 4;
+        Prefs.setInt(ctx, "odo_stats_page", statsPage);
+    }
 
     private float dp(float v) { return v * c.getResources().getDisplayMetrics().density; }
 
@@ -385,46 +404,81 @@ final class CarGauge {
         paint.setColor(divider);
         cv.drawRect(r.left + dp(10), r.bottom - statsH, r.right - dp(10), r.bottom - statsH + dp(1), paint);
 
-        // Stats row 1 (real-car style: ODO / TRIP A / AVG / RANGE)
+        // Stats row 1 (3 columns between big < > buttons: ODO / TRIP / AVG, plus page 3 stats)
         float row1H = statsH * 0.5f;
         float row2H = statsH - row1H;
         float baseY = r.bottom - statsH;
-        float colW = (r.width() - dp(16)) / 4f;
-        drawStat(cv, r.left + dp(8) + colW * 0.5f, baseY, colW, row1H, "ODO", fmtKm(trip.odoKm(), mph), fg, sub);
-        drawStat(cv, r.left + dp(8) + colW * 1.5f, baseY, colW, row1H, "TRIP A", fmtKm(trip.tripAKm(), mph), fg, sub);
+        float navBtnW = dp(30);
+        float navBtnH = Math.min(dp(36), row1H * 0.80f);
+        float navY = baseY + (row1H - navBtnH) / 2f;
+        statsNavPrevRect.set(r.left + dp(6), navY, r.left + dp(6) + navBtnW, navY + navBtnH);
+        statsNavNextRect.set(r.right - dp(6) - navBtnW, navY, r.right - dp(6), navY + navBtnH);
+
+        float statsLeft = statsNavPrevRect.right + dp(4);
+        float statsRight = statsNavNextRect.left - dp(4);
+        float colW = (statsRight - statsLeft) / 3f;
         float avgMileage = trip.avgMileageKmpl();
         if (avgMileage <= 0f) avgMileage = mileage;
         String avg = avgMileage > 0f ? String.format(Locale.US, "%.1f km/l", avgMileage) : "--";
-        drawStat(cv, r.left + dp(8) + colW * 2.5f, baseY, colW, row1H, "AVG", avg, fg, sub);
         float tank = Prefs.flt(c, Prefs.CAR_TANK_L, 0f);
         if (tank <= 0f) tank = preset.tankL;
         float fuel = Prefs.flt(c, Prefs.CAR_FUEL_L, 0f);
-        // Real-car DTE subtracts ~4.5L reserve on standard tanks (e.g. ~17L at 16.5 km/l -> ~205 km range)
-        float usableFuel = (tank >= 25f) ? Math.max(0f, fuel - 4.5f) : fuel;
-        float rangeKm = (avgMileage > 0 && usableFuel > 0) ? (avgMileage * usableFuel) : 0f;
-        String range = rangeKm > 0 ? fmtKm(rangeKm, mph) : (fuel > 0 ? "Low" : "--");
-        drawStat(cv, r.left + dp(8) + colW * 3.5f, baseY, colW, row1H, "RANGE", range, fg, sub);
+        // Distance to empty uses all fuel left, including reserve, so low fuel still shows real km
+        float rangeKm = (avgMileage > 0f && fuel > 0f) ? (avgMileage * fuel) : 0f;
+        String range = rangeKm > 0f ? fmtKm(rangeKm, mph) : "--";
+
+        if (statsPage == 3) {
+            tripStatRect.setEmpty();
+            drawStat(cv, statsLeft + colW * 0.5f, baseY, colW, row1H, "7 DAYS", fmtKm(trip.last7DaysKm(), mph), fg, sub);
+            String maxTxt = trip.maxKmh() > 0f ? Math.round(mph ? trip.maxKmh() * 0.621371f : trip.maxKmh()) + (mph ? " mph" : " km/h") : "--";
+            drawStat(cv, statsLeft + colW * 1.5f, baseY, colW, row1H, "MAX SPD", maxTxt, fg, sub);
+            drawStat(cv, statsLeft + colW * 2.5f, baseY, colW, row1H, "DRIVE", trip.driveMinutes() + " min", fg, sub);
+        } else {
+            String tripLabel = statsPage == 1 ? "TRIP B" : (statsPage == 2 ? "DAILY" : "TRIP A");
+            float tripVal = statsPage == 1 ? trip.tripBKm() : (statsPage == 2 ? trip.todayKm() : trip.tripAKm());
+            drawStat(cv, statsLeft + colW * 0.5f, baseY, colW, row1H, "ODO", fmtKm(trip.odoKm(), mph), fg, sub);
+            drawStat(cv, statsLeft + colW * 1.5f, baseY, colW, row1H, tripLabel, fmtKm(tripVal, mph), fg, sub);
+            if (statsPage == 0 || statsPage == 1) {
+                tripStatRect.set(statsLeft + colW, baseY, statsLeft + colW * 2f, baseY + row1H);
+            } else {
+                tripStatRect.setEmpty();
+            }
+            drawStat(cv, statsLeft + colW * 2.5f, baseY, colW, row1H, "AVG", avg, fg, sub);
+        }
+
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(night ? 0x33FFFFFF : 0x18000000);
+        cv.drawRoundRect(statsNavPrevRect, dp(8), dp(8), paint);
+        cv.drawRoundRect(statsNavNextRect, dp(8), dp(8), paint);
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(16));
+        text.setColor(accent);
+        cv.drawText("\u2039", statsNavPrevRect.centerX(), statsNavPrevRect.centerY() + dp(5.5f), text);
+        cv.drawText("\u203A", statsNavNextRect.centerX(), statsNavNextRect.centerY() + dp(5.5f), text);
 
         // Divider between stat rows
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(divider);
         cv.drawRect(r.left + dp(10), baseY + row1H, r.right - dp(10), baseY + row1H + dp(1), paint);
 
-        // Stats row 2: live instant MILEAGE while driving (or avg mileage when parked) and FUEL
+        // Stats row 2: MILEAGE | RANGE | FUEL
         float row2Top = baseY + row1H + dp(1);
-        float wideW = (r.width() - dp(16)) / 2f;
+        float col2W = (r.width() - dp(16)) / 3f;
         float instMileage = trip.instantMileageKmpl(speedKmh);
         String mileageTxt = instMileage > 0f
                 ? String.format(Locale.US, "%.1f km/l", instMileage)
                 : (avgMileage > 0f ? String.format(Locale.US, "%.1f km/l", avgMileage) : "-- km/l");
-        drawStat(cv, r.left + dp(8) + wideW * 0.5f, row2Top, wideW, row2H, "MILEAGE", mileageTxt, fg, sub);
+        drawStat(cv, r.left + dp(8) + col2W * 0.5f, row2Top, col2W, row2H, "MILEAGE", mileageTxt, fg, sub);
+        drawStat(cv, r.left + dp(8) + col2W * 1.5f, row2Top, col2W, row2H, "RANGE", range, fg, sub);
 
         String fuelTxt = fuel > 0f
                 ? String.format(Locale.US, "%.1f / %.0f L", fuel, tank > 0f ? tank : 0f)
                 : (tank > 0f ? String.format(Locale.US, "-- / %.0f L", tank) : "-- L");
-        float fuelCx = r.left + dp(8) + wideW * 1.5f;
-        drawStat(cv, fuelCx, row2Top, wideW, row2H, "FUEL", fuelTxt, fg, sub);
-        float barW = wideW - dp(30);
+        float fuelCx = r.left + dp(8) + col2W * 2.5f;
+        fuelStatRect.set(r.left + dp(8) + col2W * 2f, row2Top, r.right - dp(8), r.bottom);
+        drawStat(cv, fuelCx, row2Top, col2W, row2H, "FUEL", fuelTxt, fg, sub);
+        float barW = col2W - dp(16);
         float barH = dp(6);
         float barLeft = fuelCx - barW / 2f;
         float barTop = row2Top + row2H * 0.78f;

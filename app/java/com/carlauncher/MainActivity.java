@@ -1993,20 +1993,59 @@ public final class MainActivity extends android.app.Activity implements HomeView
     @Override public boolean isMuted() { return Prefs.bool(this, Prefs.MUTE, false); }
 
     @Override public void restartLauncher() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Restart system?")
+                .setMessage("Reboots the head unit (or performs a full cold restart if system reboot is blocked).")
+                .setPositiveButton("Restart", (d, w) -> performSystemRestart())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void performSystemRestart() {
         try { if (trip != null) trip.stopSimulation(); } catch (Throwable ignored) {}
-        try {
-            Intent i = new Intent(this, MainActivity.class);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            startActivity(i);
-        } catch (Throwable ignored) {}
-        try { finish(); } catch (Throwable ignored) {}
+        Toast.makeText(this, "Restarting system...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            // 1. Standard PowerManager reboot (system/privileged head units)
+            try {
+                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) pm.reboot(null);
+            } catch (Throwable ignored) {}
+            // 2. Topway / Android reboot broadcasts
+            try { sendBroadcast(new Intent("com.tw.action.REBOOT")); } catch (Throwable ignored) {}
+            try { sendBroadcast(new Intent("com.ts.MainUI.REBOOT")); } catch (Throwable ignored) {}
+            // 3. Root / shell reboot (T5 & rooted head units)
+            String[][] cmds = {
+                    {"su", "-c", "reboot"},
+                    {"su", "-c", "svc power reboot"},
+                    {"sh", "-c", "svc power reboot"}
+            };
+            for (String[] cmd : cmds) {
+                try {
+                    Process p = Runtime.getRuntime().exec(cmd);
+                    if (p.waitFor() == 0) return;
+                } catch (Throwable ignored) {}
+            }
+            // 4. Fallback on unrooted devices / emulator: full activity + intro restart (AlarmManager.setExact is blocked on API 31+)
+            uiHandler.post(() -> {
+                Toast.makeText(MainActivity.this,
+                        "System reboot needs root/system permission — restarting launcher",
+                        Toast.LENGTH_SHORT).show();
+                try {
+                    Intent i = new Intent(MainActivity.this, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    startActivity(i);
+                    overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+                } catch (Throwable ignored) {}
+                try { finish(); } catch (Throwable ignored) {}
+            });
+        }, "carlauncher-reboot").start();
     }
 
     @Override public void volumeUp() {
-        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0);
+        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
     }
     @Override public void volumeDown() {
-        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0);
+        if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
     }
 
     private View updateBanner;

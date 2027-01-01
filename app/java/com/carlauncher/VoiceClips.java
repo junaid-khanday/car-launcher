@@ -28,6 +28,7 @@ final class VoiceClips {
     static int matchResId(String text) {
         if (text == null) return 0;
         String s = text.toLowerCase(Locale.US);
+        if (s.contains("reverse")) return R.raw.v_reverse;
         if (s.contains("speed limit")) return R.raw.v_speed;
         if (s.contains("shift up to gear 1")) return R.raw.v_up_1;
         if (s.contains("shift up to gear 2")) return R.raw.v_up_2;

@@ -55,15 +55,27 @@ final class VehicleBridge {
 
     void register() {
         unregister();
-        String action = Prefs.str(c, Prefs.MCU_ACTION, "");
-        if (action.trim().isEmpty()) return;
         try {
-            IntentFilter f = new IntentFilter(action.trim());
-            c.registerReceiver(receiver, f);
+            IntentFilter f = new IntentFilter();
+            String action = Prefs.str(c, Prefs.MCU_ACTION, "");
+            if (!action.trim().isEmpty()) f.addAction(action.trim());
+            f.addAction("com.tw.action.REVERSE");
+            f.addAction("com.tw.service.BACKCAR");
+            f.addAction("com.ts.MainUI.BACKCAR");
+            f.addAction("android.intent.action.REVERSE");
+            if (android.os.Build.VERSION.SDK_INT >= 33) c.registerReceiver(receiver, f, Context.RECEIVER_EXPORTED);
+            else c.registerReceiver(receiver, f);
             registered = true;
         } catch (Exception ignored) {
             registered = false;
         }
+    }
+
+    void setSimulatedReverse(boolean rev) {
+        state.reverse = rev;
+        state.gear = rev ? "R" : "";
+        state.lastMcuMs = rev ? System.currentTimeMillis() : 0;
+        if (listener != null) listener.onVehicleState();
     }
 
     void unregister() {
@@ -75,6 +87,21 @@ final class VehicleBridge {
 
     private void parse(Intent intent) {
         StringBuilder raw = new StringBuilder();
+        String act = intent.getAction() == null ? "" : intent.getAction();
+        if ("com.tw.action.REVERSE".equals(act) || "com.tw.service.BACKCAR".equals(act)
+                || "com.ts.MainUI.BACKCAR".equals(act) || "android.intent.action.REVERSE".equals(act)) {
+            boolean rev = false;
+            if (intent.getExtras() != null) {
+                for (String k : new String[]{"reverse", "backcar", "status", "state", "enable"}) {
+                    if (intent.hasExtra(k)) { rev = boolValue(intent.getExtras().get(k)); break; }
+                }
+            }
+            state.reverse = rev;
+            state.gear = rev ? "R" : "";
+            state.lastMcuMs = System.currentTimeMillis();
+            listener.onVehicleState();
+            return;
+        }
         String gKey = Prefs.str(c, Prefs.MCU_GEAR_EXTRA, "");
         String rKey = Prefs.str(c, Prefs.MCU_RPM_EXTRA, "");
         String iKey = Prefs.str(c, Prefs.MCU_ILL_EXTRA, "");

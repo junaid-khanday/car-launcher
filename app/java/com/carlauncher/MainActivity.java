@@ -352,6 +352,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
             changed = true;
         }
         if (i.hasExtra("stop_sim")) { trip.stopSimulation(); Toast.makeText(this, "Simulation stopped", Toast.LENGTH_SHORT).show(); changed = true; }
+        if (i.hasExtra("sim_reverse") && view != null && view.vehicle != null) {
+            boolean rev = i.getBooleanExtra("sim_reverse", false);
+            view.vehicle.setSimulatedReverse(rev);
+            checkDriveAlerts();
+            changed = true;
+        }
         if (changed && view != null) view.invalidate();
     }
     private boolean setF(Intent i, String extra, String key) {
@@ -390,6 +396,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private int lastUpTarget = -1;
     private int lastDownTarget = -1;
     private int lastCurrentGear = -1;
+    private boolean lastReverse = false;
     private float lastAlertSpeed = 0f;
     private int speedTrend = 0; // +1 accelerating, -1 decelerating
     private void checkDriveAlerts() {
@@ -425,14 +432,30 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
 
         int gear = -1;
+        boolean isReverse = false;
         if (view != null && view.vehicle != null) {
             String mg = view.vehicle.state().gear;
-            if ("1".equals(mg) || "2".equals(mg) || "3".equals(mg) || "4".equals(mg) || "5".equals(mg)) {
+            isReverse = view.vehicle.state().reverse || "R".equals(mg);
+            if (isReverse) {
+                gear = 0;
+            } else if ("1".equals(mg) || "2".equals(mg) || "3".equals(mg) || "4".equals(mg) || "5".equals(mg)) {
                 gear = Integer.parseInt(mg);
-            } else if ("R".equals(mg) || "N".equals(mg) || "P".equals(mg)) {
+            } else if ("N".equals(mg) || "P".equals(mg)) {
                 gear = 0;
             }
         }
+        if (isReverse) {
+            if (!lastReverse) {
+                lastReverse = true;
+                ensureNavVoice();
+                if (navVoice != null) navVoice.announceQueued("Reverse gear engaged.");
+            }
+            lastCurrentGear = 0;
+            lastUpTarget = -1;
+            lastDownTarget = -1;
+            return;
+        }
+        lastReverse = false;
         if (gear < 0) gear = gearForSpeed(speed);
         if (gear <= 0) {
             lastCurrentGear = 0;

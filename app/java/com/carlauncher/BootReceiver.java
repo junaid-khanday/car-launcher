@@ -25,8 +25,8 @@ public final class BootReceiver extends BroadcastReceiver {
     static void scheduleBringHome(final Context c) {
         final Context app = c.getApplicationContext();
         bringHome(app, 0);
-        // Topway/T5 stock launchers often launch 2-8s after boot or ACC-on and cover the default launcher.
-        int[] delays = {2000, 5000, 9000};
+        // Topway/T5 stock launchers often launch 2-10s after boot or ACC-on and cover the default launcher.
+        int[] delays = {1500, 3500, 6500, 10000};
         for (int i = 0; i < delays.length; i++) {
             final int attempt = i + 1;
             H.postDelayed(() -> {
@@ -39,7 +39,9 @@ public final class BootReceiver extends BroadcastReceiver {
 
     private static void bringHome(Context c, int attempt) {
         Intent i = new Intent(c, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         try {
             c.startActivity(i);
         } catch (Exception ignored) {

@@ -1917,6 +1917,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private void maybePromptDefaultHome() {
         if (isDefaultHome()) {
             Prefs.setBool(this, Prefs.HOME_PROMPT_SKIP, false);
+            maybePromptOverlayForT5();
             return;
         }
         if (defaultHomePrompted || Prefs.bool(this, Prefs.HOME_PROMPT_SKIP, false)) return;
@@ -1941,6 +1942,28 @@ public final class MainActivity extends android.app.Activity implements HomeView
                     }
                 })
                 .setNeutralButton("Don't ask again", (d, w) -> Prefs.setBool(this, Prefs.HOME_PROMPT_SKIP, true))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    private boolean overlayPrompted;
+    private void maybePromptOverlayForT5() {
+        if (android.os.Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(this)) {
+            Prefs.setBool(this, "overlay_prompt_skip", false);
+            return;
+        }
+        if (overlayPrompted || Prefs.bool(this, "overlay_prompt_skip", false)) return;
+        overlayPrompted = true;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Keep CarLauncher on car restart")
+                .setMessage("Allow \"Display over other apps\" so CarLauncher automatically replaces the stock T5 home screen whenever you turn the car off and back on.")
+                .setPositiveButton("Allow", (d, w) -> {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                android.net.Uri.parse("package:" + getPackageName())));
+                    } catch (Throwable ignored) {}
+                })
+                .setNeutralButton("Don't ask again", (d, w) -> Prefs.setBool(this, "overlay_prompt_skip", true))
                 .setNegativeButton("Later", null)
                 .show();
     }

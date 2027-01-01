@@ -44,8 +44,12 @@ public final class FloatingBackService extends Service {
             String act = intent.getAction();
             if (Intent.ACTION_SCREEN_ON.equals(act)
                     || Intent.ACTION_USER_PRESENT.equals(act)
+                    || Intent.ACTION_POWER_CONNECTED.equals(act)
                     || "com.tw.acc.on".equals(act)
                     || "com.ts.main.ACC_ON".equals(act)
+                    || "com.ts.MainUI.ACC_ON".equals(act)
+                    || "com.tw.service.ACC_ON".equals(act)
+                    || "com.autochips.acc.on".equals(act)
                     || "com.xyauto.acc.on".equals(act)) {
                 if (Prefs.bool(c, Prefs.OPEN_AT_START, true)) {
                     BootReceiver.scheduleBringHome(c);
@@ -70,7 +74,8 @@ public final class FloatingBackService extends Service {
     }
 
     static boolean enabled(Context c) {
-        return Prefs.bool(c, Prefs.FLOAT_BACK, true) && overlayAllowed(c);
+        return (Prefs.bool(c, Prefs.FLOAT_BACK, true) && overlayAllowed(c))
+                || Prefs.bool(c, Prefs.OPEN_AT_START, true);
     }
 
     static void sync(Context c) {
@@ -94,8 +99,12 @@ public final class FloatingBackService extends Service {
         f.addAction(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_USER_PRESENT);
+        f.addAction(Intent.ACTION_POWER_CONNECTED);
         f.addAction("com.tw.acc.on");
         f.addAction("com.ts.main.ACC_ON");
+        f.addAction("com.ts.MainUI.ACC_ON");
+        f.addAction("com.tw.service.ACC_ON");
+        f.addAction("com.autochips.acc.on");
         f.addAction("com.xyauto.acc.on");
         try {
             if (Build.VERSION.SDK_INT >= 33) {
@@ -107,9 +116,9 @@ public final class FloatingBackService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!overlayAllowed(this)) { stopSelf(); return START_NOT_STICKY; }
+        if (!enabled(this)) { stopSelf(); return START_NOT_STICKY; }
         startForeground(FOREGROUND_ID, notification());
-        if (chip == null) install();
+        if (chip == null && Prefs.bool(this, Prefs.FLOAT_BACK, true) && overlayAllowed(this)) install();
         updateNow();
         return START_STICKY;
     }

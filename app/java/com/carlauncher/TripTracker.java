@@ -67,10 +67,21 @@ final class TripTracker implements LocationListener {
         activityActive = true;
         if (running || lm == null) return;
         try {
+            if (last == null) {
+                android.location.Location best = null;
+                for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER}) {
+                    try {
+                        android.location.Location loc = lm.getLastKnownLocation(p);
+                        if (loc != null && (best == null || loc.getTime() > best.getTime())) best = loc;
+                    } catch (Throwable ignored) {}
+                }
+                if (best != null) last = best;
+            }
             if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 2f, this);
                 running = true;
-            } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000, 5f, this);
                 running = true;
             }

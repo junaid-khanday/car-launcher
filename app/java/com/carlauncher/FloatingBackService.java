@@ -63,7 +63,7 @@ public final class FloatingBackService extends Service {
                     || Intent.ACTION_USER_PRESENT.equals(act)
                     || Intent.ACTION_POWER_CONNECTED.equals(act)
                     || explicitAccOn) {
-                if (explicitAccOn) Welcome.resetHeard();
+                if (explicitAccOn || Welcome.everyStart(c)) Welcome.resetHeard();
                 if (Prefs.bool(c, Prefs.OPEN_AT_START, true)) {
                     BootReceiver.scheduleBringHome(c);
                 }

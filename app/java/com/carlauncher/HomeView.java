@@ -148,6 +148,7 @@ final class HomeView extends View {
     private boolean introShown;
     private boolean wxFromTap = false;
     private boolean firstWxAnnounced = false;
+    private boolean wxLiveGpsFetched = false;
     private long lastWxWarnAtMs = 0L;
     private static final long WX_WARN_COOLDOWN_MS = 12L * 60_000L;
     private final Runnable firstWxFallback = () -> {
@@ -178,7 +179,12 @@ final class HomeView extends View {
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             updateDayNight();
-            maybeFetchWeather(false);
+            if (!wxLiveGpsFetched && trip.hasCoords()) {
+                wxLiveGpsFetched = true;
+                maybeFetchWeather(true);
+            } else {
+                maybeFetchWeather(false);
+            }
             invalidate();
             // Save CPU/battery on low-power head units: 33ms intro, 1s driving, 10s parked idle
             long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f ? 1000 : 10000);
@@ -320,9 +326,11 @@ final class HomeView extends View {
 
     private void maybeFetchWeather(boolean force) {
         if (weather == null || !Prefs.weatherEnabled(c)) return;
-        double lat = trip.hasCoords() ? trip.latitude() : Prefs.flt(c, Prefs.WX_LAT, 0f);
-        double lon = trip.hasCoords() ? trip.longitude() : Prefs.flt(c, Prefs.WX_LON, 0f);
+        boolean hasGps = trip.hasCoords();
+        double lat = hasGps ? trip.latitude() : Prefs.flt(c, Prefs.WX_LAT, 0f);
+        double lon = hasGps ? trip.longitude() : Prefs.flt(c, Prefs.WX_LON, 0f);
         if (Math.abs(lat) < 0.001 && Math.abs(lon) < 0.001) return;
+        if (hasGps) wxLiveGpsFetched = true;
         weather.refresh(lat, lon, force);
     }
 

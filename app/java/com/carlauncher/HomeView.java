@@ -150,6 +150,21 @@ final class HomeView extends View {
     private boolean firstWxAnnounced = false;
     private long lastWxWarnAtMs = 0L;
     private static final long WX_WARN_COOLDOWN_MS = 12L * 60_000L;
+    private final Runnable firstWxFallback = () -> {
+        if (firstWxAnnounced) return;
+        if ((wx == null || wx.text == null || wx.text.isEmpty()) && HomeView.this.weather != null) {
+            wx = HomeView.this.weather.cached();
+        }
+        if (wx != null && wx.text != null && !wx.text.isEmpty()) {
+            wxFromTap = true; // 4.5s already elapsed; speak immediately
+            maybeSpeakWeather(wx);
+        }
+    };
+
+    void resetWeatherAnnouncement() {
+        firstWxAnnounced = false;
+        lastWxWarnAtMs = 0L;
+    }
     private int pressed = -1;
     private int longPressTarget = -1;
     private float touchX, downY;
@@ -244,11 +259,16 @@ final class HomeView extends View {
         handler.removeCallbacks(ticker);
         handler.post(ticker);
         maybeFetchWeather(true);
+        if (!firstWxAnnounced) {
+            handler.removeCallbacks(firstWxFallback);
+            handler.postDelayed(firstWxFallback, 4500);
+        }
     }
 
     void onPause() {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(longPress);
+        handler.removeCallbacks(firstWxFallback);
         trip.stop();
     }
 

@@ -191,6 +191,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (lastPausedAtMs > 0 && System.currentTimeMillis() - lastPausedAtMs >= 45_000L) {
             Welcome.resetHeard();
             Welcome.maybe(this);
+            if (view != null) view.resetWeatherAnnouncement();
         }
         view.onResume();
         applyWindowMode();

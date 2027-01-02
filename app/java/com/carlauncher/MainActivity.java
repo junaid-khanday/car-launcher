@@ -69,15 +69,15 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private final Runnable routeTick = new Runnable() {
         @Override public void run() {
             if (trip != null && trip.hasCoords() && RouteClient.active()) {
-                RouteClient.update(MainActivity.this, trip.latitude(), trip.longitude(), trip.speedKmh(), trip.bearingDeg(),
+                RouteClient.update(MainActivity.this, trip.latitude(), trip.longitude(), trip.speedKmh(), trip.bearingDeg(), trip.fixAgeS(),
                         err -> { if (view != null) view.invalidate(); });
             }
             java.util.List<String> cues = RouteClient.takeCues(MainActivity.this, trip == null ? 0f : trip.speedKmh());
             if (Prefs.bool(MainActivity.this, Prefs.NAV_VOICE, true)) {
-                for (String clip : cues) VoiceClips.enqueue(MainActivity.this, clip);
+                VoiceClips.enqueueNav(MainActivity.this, cues);
             }
             if (RouteClient.takeArrived()) Toast.makeText(MainActivity.this, "You have arrived", Toast.LENGTH_LONG).show();
-            uiHandler.postDelayed(this, RouteClient.active() ? 400 : 1500);
+            uiHandler.postDelayed(this, RouteClient.active() ? 200 : 1500);
         }
     };
     private final Runnable driveAlertTick = new Runnable() {
@@ -239,7 +239,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 videoWeb.resumeTimers();
                 syncVideoOverlay();
                 scheduleBgResumeBurst();
-                uiHandler.postDelayed(this::scheduleResumeBurst, 1200);
             }
         }
     }
@@ -581,7 +580,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
     // ---- One-tap in-card YouTube player (no popup dialog) ----
     @Override public void openInCardVideo() {
         if (!Prefs.internetAvailable(this)) {
-            Toast.makeText(this, "Offline build ÃŽâ€œÃƒâ€¡ÃƒÂ¶ internet disabled", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Offline build: internet is off", Toast.LENGTH_SHORT).show();
             return;
         }
         if (videoOpen) {
@@ -746,7 +745,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 videoCustomView = view;
                 videoCustomCb = callback;
                 videoFullscreen = true;
-                if (videoFullBtn != null) videoFullBtn.setText("ÃŽâ€œÃƒÂ¥Ãƒâ€“");
+                if (videoFullBtn != null) videoFullBtn.setText("\u2199");
                 videoHost.invalidateOutline();
                 root.addView(videoCustomView, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -760,7 +759,18 @@ public final class MainActivity extends android.app.Activity implements HomeView
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 return false;
             }
+            @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+                // Android closes the video engine when memory runs out. Without this the whole launcher would go with it.
+                android.util.Log.w("CarLauncher", "Video engine gone, crashed=" + d.didCrash());
+                if (v == videoWeb) {
+                    closeInCardVideo();
+                    Toast.makeText(MainActivity.this, "Video closed to free memory. Tap Videos to open it again", Toast.LENGTH_LONG).show();
+                }
+                return true;
+            }
             @Override public void onPageFinished(WebView v, String u) {
+                View wait = videoHost == null ? null : videoHost.findViewWithTag("wait");
+                if (wait != null) videoHost.removeView(wait);
                 applyVideoCardCss();
             }
             @Override public void doUpdateVisitedHistory(WebView v, String u, boolean isReload) {
@@ -785,6 +795,13 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
         videoHost.addView(videoWeb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final TextView wait = new TextView(this);
+        wait.setText("Loading YouTube…".replace("YouTube", url.contains("youtube") ? "YouTube" : "page"));
+        wait.setTextColor(0xFF9499A5);
+        wait.setTextSize(15);
+        wait.setGravity(Gravity.CENTER);
+        wait.setTag("wait");
+        videoHost.addView(wait, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         attachVideoOverlayControls(videoHost);
 
         RectF b = view.mediaCardBounds();
@@ -961,13 +978,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "})();", null);
     }
 
-    private void scheduleResumeBurst() {
-        resumeWebVideoIfPaused();
-        uiHandler.postDelayed(this::resumeWebVideoIfPaused, 250);
-        uiHandler.postDelayed(this::resumeWebVideoIfPaused, 800);
-        uiHandler.postDelayed(this::resumeWebVideoIfPaused, 1500);
-    }
-
     private void markVideoSystemTransition() {
         if (videoIsLocal || videoWeb == null || !videoOpen) return;
         videoWeb.evaluateJavascript(
@@ -1012,9 +1022,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         applyVideoCardCss();
         uiHandler.postDelayed(this::notifyWebResize, 120);
         uiHandler.postDelayed(this::notifyWebResize, 400);
-        if (!videoFullscreen) {
-            scheduleResumeBurst();
-        }
+        if (!videoFullscreen) scheduleBgResumeBurst(); // only if it was playing
     }
 
     private void exitCustomVideoView() {
@@ -1027,7 +1035,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             videoCustomCb = null;
         }
         videoFullscreen = false;
-        if (videoFullBtn != null) videoFullBtn.setText("ÃŽâ€œÃƒÂ¥ÃƒÂ¹");
+        if (videoFullBtn != null) videoFullBtn.setText("\u2197");
         if (videoHost != null) {
             videoHost.invalidateOutline();
             videoHost.requestLayout();
@@ -1035,7 +1043,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         syncVideoOverlay();
         applyVideoCardCss();
         uiHandler.postDelayed(this::notifyWebResize, 120);
-        scheduleResumeBurst();
+        scheduleBgResumeBurst();
     }
 
     private android.widget.LinearLayout.LayoutParams chipLp() {

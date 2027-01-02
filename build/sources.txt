@@ -31,6 +31,7 @@ D:\car-launcher\app\java\com\carlauncher\SetupActivity.java
 D:\car-launcher\app\java\com\carlauncher\Shortcuts.java
 D:\car-launcher\app\java\com\carlauncher\TeslaDialog.java
 D:\car-launcher\app\java\com\carlauncher\ThemePalette.java
+D:\car-launcher\app\java\com\carlauncher\TrafficClient.java
 D:\car-launcher\app\java\com\carlauncher\TripTracker.java
 D:\car-launcher\app\java\com\carlauncher\VehicleBridge.java
 D:\car-launcher\app\java\com\carlauncher\VoiceClips.java

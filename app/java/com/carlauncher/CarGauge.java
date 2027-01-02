@@ -59,9 +59,8 @@ final class CarGauge {
     // Car pose smoothed between 1 Hz GPS fixes; shared with the map pane
     private double shownLat, shownLon;
     private boolean poseInit;
-    private double fixLat, fixLon, rawLat, rawLon;
+    private double rawLat, rawLon;
     private static final float NOSE_M = 4.6f; // blue way starts at the front bumper, not under the rear wheels
-    private long fixAtMs;
     private final double[] onRoute = new double[3];
     private RoadMapClient.Snap snap;
     // Blue way ahead of the car
@@ -294,6 +293,7 @@ final class CarGauge {
         if (snap != null && !snap.road.name.isEmpty() && Prefs.bool(c, Prefs.AUTO_SPEED_LIMIT, true)) roadName = snap.road.name;
         if (!roadName.isEmpty()) {
             if (roadName.length() > 30) roadName = roadName.substring(0, 29) + "…";
+            if (trafficLevel >= 0) roadName += " · " + TrafficClient.label(trafficLevel);
             text.setTypeface(overspeed ? boldFace : medFace);
             text.setTextSize(dp(11.5f));
             text.setColor(overspeed ? redCol : sub);
@@ -304,7 +304,7 @@ final class CarGauge {
         float laneTop = roadLabelY + dp(8);
         float laneBot = statsTop - dp(10);
         updatePose(trip, bearingDeg, driving ? frameDt : 1f); // parked frames are rare: settle at once
-        drawRoadScene(cv, r, cx, laneTop, laneBot, night, overspeed, routeActive, redCol, blueCol, panelBg, speedKmh > 1.5f && !"R".equals(gear)); // blue way only while moving
+        drawRoadScene(cv, r, cx, laneTop, laneBot, night, overspeed, routeActive, redCol, blueCol, panelBg, speedKmh > 1.5f && !"R".equals(gear) && !RouteClient.wrongWay()); // blue way only while moving, and never away from the destination
         float carBase = horizonY + camF * camH / CAM_BACK;
         boolean braking = speedTrend < -1.5f || !driving;
         drawSwiftRear(cv, cx, carBase, camF * CAR_W / CAM_BACK, night, braking, "R".equals(gear), redCol);
@@ -393,15 +393,9 @@ final class CarGauge {
      * own speed along the route (or its road), and every correction is blended in instead of jumping.
      */
     private void updatePose(TripTracker trip, float bearingDeg, float dt) {
-        if (!trip.hasCoords()) { snap = null; return; }
+        if (!trip.hasCoords()) { snap = null; readTraffic(0f); return; }
         double la = trip.latitude(), lo = trip.longitude(), kLon = 111000.0 * Math.max(0.2, Math.cos(Math.toRadians(la)));
-        long now = System.currentTimeMillis();
-        if (la != fixLat || lo != fixLon) {
-            fixLat = la;
-            fixLon = lo;
-            fixAtMs = now;
-        }
-        float v = trip.speedKmh() / 3.6f, age = Math.min(1.5f, (now - fixAtMs) / 1000f);
+        float v = trip.speedKmh() / 3.6f, age = trip.fixAgeS();
         boolean first = !poseInit || dt >= 1f;
         boolean followed = RouteClient.follow(v, age, dt, onRoute);
         double baseLat, baseLon;
@@ -438,6 +432,7 @@ final class CarGauge {
             shownLon += mLon + (gLon - mLon) * k;
         }
         poseInit = true;
+        readTraffic(trip.speedKmh());
         moveTraffic(v, dt);
         if (!headingInit) {
             smoothHeadingDeg = target;
@@ -448,60 +443,111 @@ final class CarGauge {
         }
     }
 
-    // Simulated traffic: slot 0 drives ahead in our lane, the others come towards us. No allocation per frame.
-    private static final int TRAFFIC_MAX = 3;
-    private final float[] carD = {-99f, -99f, -99f}, carV = new float[TRAFFIC_MAX], carWait = {3f, 1f, 5f};
-    private float carHold; // seconds the car ahead stays at its gap
-    private final int[] carType = new int[TRAFFIC_MAX]; // 0 car, 1 van / truck, 2 motorbike
+    // Live traffic, each lane from its own measured speed: the busier it really is, the more cars. Lane 0 is ours,
+    // lane 1 the one beside it: oncoming on two-way roads, same direction on one-way roads. No allocation per frame.
+    private static final int TRAFFIC_MAX = 6;
+    private static final int[] CARS = {0, 1, 3, 6};             // per TrafficClient level
+    private static final int[] ONCOMING = {0, 3, 5, 6};
+    private static final float[] SPACING = {0f, 40f, 19f, 8.5f}; // metres from car to car
+    private final float[][] carD = new float[2][TRAFFIC_MAX];
+    private final int[][] carType = new int[2][TRAFFIC_MAX]; // 0 car, 1 van / truck, 2 motorbike
+    { java.util.Arrays.fill(carD[0], -99f); java.util.Arrays.fill(carD[1], -99f); }
     private final java.util.Random dice = new java.util.Random();
+    private float trafficPhase;
+    private int trafficLevel = TrafficClient.NONE, sideLevel = TrafficClient.NONE;
+    private boolean sideOncoming;
+
+    /** Oncoming cars keep rolling past while we stand still, so the picture must keep going. */
+    boolean trafficMoving() { return sideOncoming && sideLevel > 0; }
+
+    private int newType() { return dice.nextInt(6) < 4 ? 0 : 1 + dice.nextInt(2); }
+
+    private void readTraffic(float kmh) {
+        if (snap == null) {
+            trafficLevel = sideLevel = TrafficClient.NONE;
+            return;
+        }
+        boolean oneWay = snap.road.oneWay != 0;
+        TrafficClient.maybeRefresh(c, snap.lat, snap.lon, snap.headingDeg, oneWay, kmh);
+        TrafficClient.read(snap.lat, snap.lon, snap.headingDeg);
+        trafficLevel = TrafficClient.ownLevel();
+        boolean oncoming = !oneWay;
+        if (oncoming != sideOncoming) java.util.Arrays.fill(carD[1], -99f);
+        sideOncoming = oncoming;
+        // No second lane on service roads and lanes
+        sideLevel = halfWidth(snap.road) < 2.5f ? TrafficClient.NONE : oncoming ? TrafficClient.otherLevel() : trafficLevel;
+    }
 
     private void moveTraffic(float v, float dt) {
-        if (v < 1f || dt > 1f) { // parked or the screen was away: start fresh next time
-            for (int i = 0; i < TRAFFIC_MAX; i++) { carD[i] = -99f; carWait[i] = 1f + i * 3f; }
+        float t = Math.min(1f, dt);
+        trafficPhase += t;
+        follow(0, trafficLevel, v, t);
+        if (sideOncoming) meet(sideLevel, v + TrafficClient.otherKmh() / 3.6f, t);
+        else follow(1, sideLevel, v, t);
+    }
+
+    /** Cars ahead going our way. */
+    private void follow(int lane, int level, float v, float dt) {
+        float[] d = carD[lane];
+        int n = level > 0 ? CARS[level] : 0;
+        if (n == 0 && v < 1f) { // parked and nothing known: no leftovers
+            java.util.Arrays.fill(d, -99f);
             return;
         }
         for (int i = 0; i < TRAFFIC_MAX; i++) {
-            if (carD[i] == -99f) {
-                carWait[i] -= dt;
-                if (carWait[i] > 0f) continue;
-                carD[i] = 105f;
-                carType[i] = dice.nextInt(6) < 3 ? 0 : 1 + dice.nextInt(2);
-                carV[i] = i == 0 ? -1.5f - dice.nextFloat() * 2f : 7f + dice.nextFloat() * 8f;
-            } else if (i == 0) { // closes in, keeps a gap, then pulls away again
-                float gap = 12f + v; // about a one second gap plus a few car lengths
-                carD[0] += (carV[0] < 0f ? Math.min(-1f, (gap - carD[0]) * 0.22f) : carV[0]) * dt;
-                if (carV[0] < 0f && carD[0] < gap + 1f) { carV[0] = 0.01f; carHold = 6f + dice.nextFloat() * 14f; }
-                else if (carV[0] > 0f && (carHold -= dt) < 0f) carV[0] = Math.min(7f, carV[0] + dt * 1.5f);
-                if (carD[0] > 108f) { carD[0] = -99f; carWait[0] = 6f + dice.nextFloat() * 12f; }
-            } else {
-                carD[i] -= (v + carV[i]) * dt;
-                if (carD[i] < -10f) { carD[i] = -99f; carWait[i] = 0.5f + dice.nextFloat() * 5f; }
+            float space = n > 0 ? SPACING[level] : 0f;
+            // First car keeps a safe gap; each one drifts a little so the queue looks alive
+            float want = i < n ? 9f + Math.min(space, 4f + v * 1.1f) + (i + lane * 0.45f) * space
+                    + (float) Math.sin(trafficPhase * 0.35f + i * 1.7f + lane * 2.3f) * space * 0.12f : 125f;
+            if (d[i] == -99f) {
+                if (i >= n) continue;
+                d[i] = 115f + i * 4f;
+                carType[lane][i] = newType();
             }
+            d[i] += Math.max(-14f, Math.min(14f, (want - d[i]) * 0.6f)) * dt;
+            if (i >= n && d[i] > 112f) d[i] = -99f;
         }
     }
 
-    /** Draws the traffic along the loaded way of n points, far cars first. */
-    private void drawTraffic(Canvas cv, int n, float side, boolean night) {
-        if (n < 2 || !Prefs.bool(c, Prefs.TRAFFIC, true)) return;
+    /** Oncoming cars: come closer at both speeds together, pass, and start again far ahead. */
+    private void meet(int level, float closing, float dt) {
+        float[] d = carD[1];
+        int n = level > 0 ? ONCOMING[level] : 0;
+        float far = 90f;
+        for (int i = 0; i < TRAFFIC_MAX; i++) {
+            if (d[i] == -99f) continue;
+            d[i] -= closing * dt;
+            if (d[i] < -12f) d[i] = -99f;
+            else far = Math.max(far, d[i]);
+        }
+        for (int i = 0; i < n; i++) {
+            if (d[i] != -99f) continue;
+            far += SPACING[level] * (0.8f + dice.nextFloat() * 0.5f);
+            d[i] = far;
+            carType[1][i] = newType();
+        }
+    }
+
+    /** Draws one lane of traffic along the loaded way of n points, far cars first. side = metres right of our lane. */
+    private void drawTraffic(Canvas cv, int n, int lane, float side, boolean night) {
+        if (n < 2) return;
+        float[] d = carD[lane];
         float last = Float.MAX_VALUE;
         for (int k = 0; k < TRAFFIC_MAX; k++) {
             int pick = -1;
             for (int i = 0; i < TRAFFIC_MAX; i++) {
-                if (carD[i] != -99f && carD[i] < last && (pick < 0 || carD[i] > carD[pick])) pick = i;
+                if (d[i] != -99f && d[i] < last && (pick < 0 || d[i] > d[pick])) pick = i;
             }
             if (pick < 0) return;
-            last = carD[pick];
+            last = d[pick];
+            if (last > 118f) continue;
             float left = last, r = 0f, a = 0f;
             for (int i = 0; i < n - 1; i++) {
                 float dr = ptR[i + 1] - ptR[i], da = ptA[i + 1] - ptA[i], len = (float) Math.hypot(dr, da);
                 if (len < 0.01f) continue;
-                if (left <= len) {
-                    r = ptR[i] + dr * left / len;
-                    a = ptA[i] + da * left / len;
-                    if (pick > 0) { // other half of the road, to our right
-                        r += da / len * side;
-                        a -= dr / len * side;
-                    }
+                if (left <= len) { // below 0 = beside or behind us, straight back from the nose
+                    r = ptR[i] + (dr * left + da * side) / len;
+                    a = ptA[i] + (da * left - dr * side) / len;
                     left = -1e6f;
                     break;
                 }
@@ -509,12 +555,12 @@ final class CarGauge {
             }
             if (left > -1e5f) continue; // beyond the known road
             float z = a + CAM_BACK;
-            if (z > 3.2f) drawOther(cv, camX + camF * r / z, horizonY + camF * camH / z, camF / z, carType[pick], pick > 0, night);
+            if (z > 3.2f) drawOther(cv, camX + camF * r / z, horizonY + camF * camH / z, camF / z, carType[lane][pick], night, lane == 1 && sideOncoming);
         }
     }
 
     /** Plain grey vehicle, m = pixels per metre at its distance. */
-    private void drawOther(Canvas cv, float x, float y, float m, int type, boolean facing, boolean night) {
+    private void drawOther(Canvas cv, float x, float y, float m, int type, boolean night, boolean facing) {
         float w = (type == 2 ? 0.75f : type == 1 ? 2.0f : 1.72f) * m, h = (type == 2 ? 1.55f : type == 1 ? 2.35f : 1.45f) * m;
         int body = night ? 0xFF6A707C : 0xFFB4B9C3, glass = night ? 0xFF23262D : 0xFF4A505C;
         paint.setStyle(Paint.Style.FILL);
@@ -537,7 +583,7 @@ final class CarGauge {
             paint.setColor(glass);
             cv.drawRoundRect(x - w * (0.44f - top), y - h * 0.91f, x + w * (0.44f - top), y - h * (belt + 0.03f), w * 0.06f, w * 0.06f, paint);
         }
-        paint.setColor(facing ? 0xFFFFF6DC : 0xFFD8262B);
+        paint.setColor(facing ? 0xFFFFF6D6 : 0xFFD8262B); // headlights or tail lights
         if (type == 2) {
             cv.drawCircle(x, y - h * 0.52f, w * 0.13f, paint);
         } else {
@@ -582,10 +628,11 @@ final class CarGauge {
             cv.drawPath(roadPath, paint);
             load(active, lane);
             drawActiveRoad(cv, active.lats.length, halfWidth(active), 0f, edge, asphalt, night);
-            if (showWay) {
+            if (showWay || trafficLevel > 0 || sideLevel > 0) { // cars stay in view while standing in a jam
                 int n = loadWay(segs, lane);
-                drawWay(cv, n, top, h);
-                drawTraffic(cv, n, Math.max(2.6f, lane * 2f), night);
+                if (showWay) drawWay(cv, n, top, h);
+                drawTraffic(cv, n, 1, Math.max(2.1f, lane * 2f), night);
+                drawTraffic(cv, n, 0, 0f, night);
             }
         } else {
             ptR[0] = ptR[1] = 1.7f;
@@ -594,10 +641,7 @@ final class CarGauge {
             drawActiveRoad(cv, 2, 3.6f, roadPhase, edge, asphalt, night);
             ptR[0] = ptR[1] = 0f;
             ptA[0] = NOSE_M;
-            if (showWay) {
-                drawWay(cv, 2, top, h);
-                drawTraffic(cv, 2, 3.4f, night);
-            }
+            if (showWay) drawWay(cv, 2, top, h);
         }
 
         // Distance melts into the pane

@@ -61,6 +61,8 @@ final class RouteClient {
     private static Route route;
     private static int index;            // route segment the car is on
     private static double travelled;     // metres along the route
+    private static long shownAtMs, fixAtMs;  // when the screen last moved the car; when GPS measured travelled
+    private static float fixSpeedMs;
     private static double shownM;        // smooth position along the route that the screen shows
     private static int shownIndex;
     private static double offBy;         // metres from the route line
@@ -86,7 +88,14 @@ final class RouteClient {
     static boolean wrongWay() { return route != null && wrongWay; }
     static boolean onRoute() { return route != null && !wrongWay && offBy <= 35; }
     static int index() { return shownIndex; }
-    static double remainingM() { return route == null ? 0 : Math.max(0, route.length() - travelled); }
+    /** Where the car is now. The same position the map and road view draw, so card, voice and picture agree. */
+    private static double carM() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - shownAtMs < 400) return shownM;
+        return Math.min(route.length(), travelled + fixSpeedMs * Math.min(1.5, Math.max(0, now - fixAtMs) / 1000.0));
+    }
+
+    static double remainingM() { return route == null ? 0 : Math.max(0, route.length() - carM()); }
     static double remainingS() { return route == null ? 0 : route.seconds * remainingM() / Math.max(1, route.length()); }
 
     static void end(Context c) {
@@ -182,6 +191,7 @@ final class RouteClient {
                     offBy = Double.MAX_VALUE;
                     match(lastLat, lastLon, 0, got.lats.length - 2);
                     shownM = -1e6;
+                    shownAtMs = 0;
                     offSinceMs = 0;
                     cueStep = null;
                     if (!again) cue("start");
@@ -195,7 +205,9 @@ final class RouteClient {
     }
 
     /** Follows the car along the route; cheap enough to call on every map frame. */
-    static void update(Context c, double lat, double lon, float speedKmh, float bearingDeg, Done onChange) {
+    static void update(Context c, double lat, double lon, float speedKmh, float bearingDeg, float fixAgeS, Done onChange) {
+        fixSpeedMs = speedKmh / 3.6f;
+        fixAtMs = android.os.SystemClock.elapsedRealtime() - Math.round(fixAgeS * 1000);
         lastLat = lat;
         lastLon = lon;
         if (route == null) {
@@ -259,7 +271,7 @@ final class RouteClient {
         for (String s : clips) if (s != null) cues.add("n_" + s + ".wav");
     }
 
-    /** Voice clips due now: an early call, a closer one, then the turn itself. */
+    /** Voice clips due now: early calls matched to the spoken distance, then the turn itself, finished just before the corner. */
     static List<String> takeCues(Context c, float speedKmh) {
         long now = System.currentTimeMillis();
         if (wrongWay() && now - uturnCueMs > 20000) {
@@ -272,18 +284,21 @@ final class RouteClient {
                 cueMask = 0;
             }
             if (s != null) {
-                double d = toStepM(s), near = Math.max(25, speedKmh / 3.6 * 5);
+                double d = toStepM(s), v = speedKmh / 3.6;
+                boolean round = s.type.startsWith("roundabout") || "rotary".equals(s.type);
+                double near = Math.max(25, 6 + v * (round ? 3.4 : s.modifier.contains(" ") ? 2.4 : 2.0)); // clip length plus about a second
                 boolean metric = "kmh".equals(Prefs.str(c, Prefs.UNITS, "kmh")), end = "arrive".equals(s.type);
-                int stage = d <= near ? 8 : d > near + 50 && d <= 220 && d >= 130 ? 4
-                        : d <= 510 && d >= 380 && speedKmh > 35 && metric ? 2
-                        : d <= (metric ? 1010 : 810) && d >= (metric ? 850 : 680) && speedKmh > 50 ? 1 : 0;
+                int stage = d <= near ? 8 : d > near + v * 4 && d <= 200 + v * 0.7 && d >= 165 ? 4
+                        : d <= 500 + v && d >= 470 && speedKmh > 35 && metric ? 2
+                        : d <= (metric ? 1000 : 805) + v && d >= (metric ? 900 : 720) && speedKmh > 50 ? 1 : 0;
                 if (stage > 0 && (cueMask & stage) == 0) {
                     cueMask |= stage | (stage == 8 ? 7 : 0);
+                    Log.i(TAG, "Say stage " + stage + " " + s.type + " " + s.modifier + " at " + Math.round(d) + " m, " + Math.round(speedKmh) + " km/h");
                     String lead = stage == 1 ? (metric ? "in_1000" : "in_half") : stage == 2 ? "in_500"
                             : stage == 4 ? (metric ? "in_200" : "in_600") : null;
                     if (end) {
                         if (lead != null) cue(lead, "arrive"); // the last metres are covered by "arrived"
-                    } else if (s.type.startsWith("roundabout") || "rotary".equals(s.type)) {
+                    } else if (round) {
                         cue(lead, "round", s.exit >= 1 && s.exit <= 5 ? "exit_" + s.exit : null);
                     } else {
                         cue(lead, turnClip(s));
@@ -319,6 +334,7 @@ final class RouteClient {
         double target = Math.min(route.length(), travelled + speedMs * fixAge), err = target - shownM;
         if (Math.abs(err) > 80 || dt >= 1f) shownM = target;
         else shownM = Math.min(route.length(), shownM + Math.max(0, speedMs * dt + err * Math.min(1f, dt * 1.5f))); // never backwards
+        shownAtMs = android.os.SystemClock.elapsedRealtime();
         while (shownIndex > 0 && route.cum[shownIndex] > shownM) shownIndex--;
         while (shownIndex < route.lats.length - 2 && route.cum[shownIndex + 1] <= shownM) shownIndex++;
         double[] a = new double[2], b = new double[2];
@@ -379,11 +395,11 @@ final class RouteClient {
     static Step nextStep() {
         if (route == null) return null;
         if (wrongWay) return U_TURN;
-        for (Step s : route.steps) if (s.at > travelled + 8) return s;
+        for (Step s : route.steps) if (s.at > carM() + 3) return s;
         return route.steps.isEmpty() ? null : route.steps.get(route.steps.size() - 1);
     }
 
-    static double toStepM(Step s) { return Math.max(0, s.at - travelled); }
+    static double toStepM(Step s) { return Math.max(0, s.at - carM()); }
 
     static String instruction(Step s) {
         String m = s.modifier;

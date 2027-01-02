@@ -58,7 +58,7 @@ final class Prefs {
     static final String VOICE_WAIT = "voice_wait";      // seconds
     static final String VOICE_EVERY = "voice_every";
     static final String VOICE_MSG = "voice_msg";        // custom TTS greeting text
-    static final String TRAFFIC = "traffic_view";       // simulated cars in the driving view
+    static final String TRAFFIC_KEY = "traffic_key";    // the user's own TomTom key for live traffic
     static final String NAV_VOICE = "nav_voice";        // spoken turn directions
     static final String GEAR_VOICE = "gear_voice";      // gear shift voice announcements
     static final String OPEN_AT_START = "open_at_start";

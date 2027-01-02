@@ -28,9 +28,11 @@ final class RoadMapClient {
         final double[] lons;
         final String kind;
         final String name;
+        final int oneWay; // 1 = only in drawing order, -1 = only against it, 0 = both ways
         final int rank; // 3 = highway/primary, 2 = secondary/tertiary, 1 = residential/local
 
-        RoadSeg(double[] lats, double[] lons, String kind, String name) {
+        RoadSeg(double[] lats, double[] lons, String kind, String name, int oneWay) {
+            this.oneWay = oneWay;
             this.lats = lats;
             this.lons = lons;
             this.kind = kind == null ? "" : kind;
@@ -159,6 +161,14 @@ final class RoadMapClient {
         }, "road-geom").start();
     }
 
+    private static int oneWay(String hw, JSONObject tags) {
+        String v = tags.optString("oneway", "");
+        if ("-1".equals(v) || "reverse".equals(v)) return -1;
+        if ("yes".equals(v) || "1".equals(v) || "true".equals(v)) return 1;
+        if ("no".equals(v)) return 0;
+        return hw.startsWith("motorway") || "roundabout".equals(tags.optString("junction", "")) ? 1 : 0;
+    }
+
     private static MapData parse(String json) throws Exception {
         JSONArray els = new JSONObject(json).getJSONArray("elements");
         MapData out = new MapData();
@@ -180,7 +190,7 @@ final class RoadMapClient {
             if (!hw.isEmpty()) {
                 String name = tags.optString("name", "").trim();
                 if (name.isEmpty()) name = tags.optString("ref", "").trim();
-                out.roads.add(new RoadSeg(lats, lons, hw, name));
+                out.roads.add(new RoadSeg(lats, lons, hw, name, oneWay(hw, tags)));
             } else if (tags.has("waterway")) {
                 out.areas.add(new Area(lats, lons, Area.STREAM));
             } else {
@@ -218,6 +228,7 @@ final class RoadMapClient {
                 if (headingDeg >= 0f) {
                     double diff = Math.abs(((ang - headingDeg + 540.0) % 360.0) - 180.0);
                     if (diff > 90.0) { forward = false; ang += 180.0; diff = 180.0 - diff; }
+                    if (seg.oneWay != 0 && forward != (seg.oneWay > 0)) score += 12; // the other carriageway
                     score += diff * 0.25; // a crossing road must be much closer to win
                     if (score >= best) continue;
                 }

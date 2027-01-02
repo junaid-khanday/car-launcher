@@ -69,6 +69,20 @@ final class VoiceClips {
         return true;
     }
 
+    /** Turn directions go first, and replace any older direction that has not been spoken yet. */
+    static void enqueueNav(Context c, java.util.List<String> clips) {
+        if (clips.isEmpty()) return;
+        final Context app = c.getApplicationContext();
+        main.post(() -> {
+            java.util.List<String> others = new java.util.ArrayList<>();
+            for (String s : queue) if (!s.startsWith("n_")) others.add(s);
+            queue.clear();
+            queue.addAll(clips);
+            queue.addAll(others);
+            if (active == null) playNext(app);
+        });
+    }
+
     private static File ensureExtracted(Context app, String assetName) {
         File old = new File(app.getCacheDir(), assetName);
         if (old.exists()) try { old.delete(); } catch (Throwable ignored) {}

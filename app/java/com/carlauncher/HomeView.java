@@ -200,14 +200,15 @@ final class HomeView extends View {
                 maybeFetchWeather(false);
             }
             if (trip.hasCoords() && Prefs.internetAvailable(c)) {
-                RouteClient.update(c, trip.latitude(), trip.longitude(), trip.speedKmh(), trip.bearingDeg(), err -> invalidate());
+                RouteClient.update(c, trip.latitude(), trip.longitude(), trip.speedKmh(), trip.bearingDeg(), trip.fixAgeS(), err -> invalidate());
             }
             if (trip.hasCoords()) {
                 RoadMapClient.maybeRefresh(c, trip.latitude(), trip.longitude(), trip.bearingDeg(), trip.speedKmh(), () -> postInvalidate());
             }
             invalidate();
             // Save CPU/battery on low-power head units: 33ms intro, 7-15fps driving depending on how fast this unit draws, 10s parked idle
-            long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f || trip.displaySpeedKmh() > 0.5f ? Math.max(minFrameMs, Math.min(140, Math.round(drawMs * 5f))) : 10000);
+            long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f || trip.displaySpeedKmh() > 0.5f ? Math.max(minFrameMs, Math.min(140, Math.round(drawMs * 5f)))
+                    : gauge.trafficMoving() ? 2L * minFrameMs : 10000);
             handler.postDelayed(this, delay);
         }
     };
@@ -2286,7 +2287,12 @@ final class HomeView extends View {
             if (err != null) { offerMapsApp(err, text); return; }
             if (places.size() == 1) { startRoute(places.get(0), text); return; }
             String[] names = new String[places.size()];
-            for (int i = 0; i < names.length; i++) names[i] = places.get(i).name;
+            for (int i = 0; i < names.length; i++) { // distance first: results often share nearly the same name
+                RouteClient.Place q = places.get(i);
+                float[] d = new float[1];
+                android.location.Location.distanceBetween(trip.latitude(), trip.longitude(), q.lat, q.lon, d);
+                names[i] = RouteClient.distance(c, d[0]) + " away  ·  " + q.name;
+            }
             new TeslaDialog(c).setTitle("Choose a place").setItems(names, (d, which) -> startRoute(places.get(which), text))
                     .setNegativeButton("Cancel", null).show();
         });

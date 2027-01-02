@@ -266,10 +266,6 @@ public final class SettingsActivity extends Activity {
             Prefs.setBool(this, Prefs.INTRO, !Prefs.bool(this, Prefs.INTRO, true));
             rebuild();
         });
-        row("Traffic on the road view", "Simulated cars for looks only, not the real traffic around you", onOff(Prefs.bool(this, Prefs.TRAFFIC, true)), v -> {
-            Prefs.setBool(this, Prefs.TRAFFIC, !Prefs.bool(this, Prefs.TRAFFIC, true));
-            rebuild();
-        });
         row("Media card artwork", "Show video thumbnails & album art",
                 onOff(Prefs.bool(this, Prefs.MEDIA_ART, true)), v -> {
             Prefs.setBool(this, Prefs.MEDIA_ART, !Prefs.bool(this, Prefs.MEDIA_ART, true));
@@ -344,6 +340,7 @@ public final class SettingsActivity extends Activity {
             Prefs.setBool(this, Prefs.NAV_VOICE, !Prefs.bool(this, Prefs.NAV_VOICE, true));
             rebuild();
         });
+        row("Live traffic", "Shows more cars ahead when your road is busy. Uses TomTom", TrafficClient.status(this), v -> trafficKeyDialog());
         boolean autoLimit = Prefs.bool(this, Prefs.AUTO_SPEED_LIMIT, true);
         int roadLim = Prefs.integer(this, Prefs.ROAD_SPEED_LIMIT, 0);
         String roadName = Prefs.str(this, Prefs.ROAD_NAME, "").trim();
@@ -1108,6 +1105,21 @@ public final class SettingsActivity extends Activity {
     private void iosConfirm(String title, String message, String ok, Runnable action) {
         iosDialog(title, message, null, new String[]{"‹  BACK", ok},
                 new Runnable[]{() -> {}, action}, false);
+    }
+
+    private void trafficKeyDialog() {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setHint("TomTom API key");
+        et.setSingleLine(true);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        et.setText(Prefs.str(this, Prefs.TRAFFIC_KEY, ""));
+        TeslaDialog.keyboard(new TeslaDialog(this).setTitle("Live traffic")
+                .setMessage("Get a key at developer.tomtom.com. While you drive, your position is sent to TomTom every 2 minutes or so. Cars show how busy the road is, not where each car is.")
+                .setView(et)
+                .setPositiveButton("Save", (d, w) -> { TrafficClient.setKey(this, et.getText().toString().trim()); rebuild(); })
+                .setNeutralButton("Turn off", (d, w) -> { TrafficClient.setKey(this, ""); rebuild(); })
+                .setNegativeButton("Cancel", null).show(), et);
     }
 
     private void iosDialog(String title, View body, String[] labels, Runnable[] actions, boolean focusInput) {

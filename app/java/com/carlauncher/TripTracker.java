@@ -20,7 +20,6 @@ final class TripTracker implements LocationListener {
     private final Context appCtx;
     private final LocationManager lm;
     private boolean running, activityActive, serviceActive;
-    private long lastPersistMs;
     private final SimpleDateFormat dayKeyFmt = new SimpleDateFormat("yyyyMMdd", Locale.US);
 
     static synchronized TripTracker shared(Context c) {
@@ -33,6 +32,13 @@ final class TripTracker implements LocationListener {
         if (on) start(); else if (!activityActive) stop();
     }
     private Location last;
+    private Location anchor;          // last position that was counted as driven
+    private Location turnFrom;        // for working out the direction when the GPS gives none
+    private long anchorMs, lastFixMs, gpsFixMs, movedMs;
+    private double lat, lon;          // position shown on the map; does not wander while standing
+    private double pendingM;          // driven but not saved yet
+    private long flushedMs;
+    private boolean dopplerSeen;      // this GPS reports speed
     private long lastUpdateMs;
     private float speedMps;
     private double tripMeters;
@@ -42,6 +48,7 @@ final class TripTracker implements LocationListener {
     private float smoothSpeedMps;
     private long lastSmoothMs;
     private float bearingDeg = -1f;
+    private long fixElapsedMs;
     private float liveAvgMileage = 0f;
     private float lastBaseMileage = -1f;
     private long lastObdMs = 0L;
@@ -75,17 +82,20 @@ final class TripTracker implements LocationListener {
                         if (loc != null && (best == null || loc.getTime() > best.getTime())) best = loc;
                     } catch (Throwable ignored) {}
                 }
-                if (best != null) last = best;
-            }
-            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 2f, this);
-                running = true;
-            }
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000, 5f, this);
-                running = true;
+                if (best != null) {
+                    last = best;
+                    lat = best.getLatitude();
+                    lon = best.getLongitude();
+                }
             }
         } catch (SecurityException ignored) {}
+        // Ask even when a provider is switched off: updates then begin as soon as it is switched on
+        for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+            try {
+                lm.requestLocationUpdates(p, LocationManager.GPS_PROVIDER.equals(p) ? 1000 : 2000, 0f, this);
+                running = true;
+            } catch (SecurityException | IllegalArgumentException ignored) {}
+        }
     }
 
     void stop() {
@@ -97,7 +107,7 @@ final class TripTracker implements LocationListener {
         try { lm.removeUpdates(this); } catch (Exception ignored) {}
         running = false;
         pauseStartMs = System.currentTimeMillis();
-        lastPersistMs = pauseStartMs;
+        flush();
     }
 
     void reset() {
@@ -106,11 +116,13 @@ final class TripTracker implements LocationListener {
     }
 
     void resetAllDistance() {
+        flush();
+        float odo = odoKm(); // the odometer is the car's own reading: keep it
         reset();
         Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, 0f);
         Prefs.setFlt(appCtx, Prefs.TRIP_A_M, 0f);
         Prefs.setFlt(appCtx, Prefs.TRIP_B_M, 0f);
-        Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, 0f);
+        setOdoKm(odo);
         // clear day keys best-effort for recent window
         java.util.Calendar cal = java.util.Calendar.getInstance();
         for (int i = 0; i < 400; i++) {
@@ -127,8 +139,9 @@ final class TripTracker implements LocationListener {
     void setTripBKm(float km) { Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Math.max(0f, km) * 1000f); }
     float odoKm() { return (Prefs.flt(appCtx, Prefs.ODO_OFFSET_M, 0f) + Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)) / 1000f; }
     void setOdoKm(float km) {
+        flush();
         float base = Math.max(0f, km) * 1000f;
-        Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, Math.max(0f, base - Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)));
+        Prefs.setFlt(appCtx, Prefs.ODO_OFFSET_M, base - Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f)); // may be negative
     }
 
     private float baseMileage() {
@@ -283,58 +296,114 @@ final class TripTracker implements LocationListener {
     }
     long driveMinutes() { return driveMs / 60000; }
     long locationTime() { return last == null ? 0 : last.getTime(); }
-    double latitude() { return last == null ? 0 : last.getLatitude(); }
-    double longitude() { return last == null ? 0 : last.getLongitude(); }
+    double latitude() { return lat; }
+    double longitude() { return lon; }
     boolean hasCoords() { return last != null; }
     float bearingDeg() { return bearingDeg; }
+    private static float distance(double la, double lo, Location b) {
+        float[] r = new float[1];
+        Location.distanceBetween(la, lo, b.getLatitude(), b.getLongitude(), r);
+        return r[0];
+    }
+
+    /** Seconds since the GPS measured the current position, including the time it took to reach us. */
+    float fixAgeS() { return Math.min(1.5f, Math.max(0f, (android.os.SystemClock.elapsedRealtime() - fixElapsedMs) / 1000f)); }
+
+    /** Adds driven metres. Saved in steps, not at every GPS fix, to spare the flash memory. */
+    private void drove(double metres, long ms, float kmh) {
+        if (metres <= 0) return;
+        tripMeters += metres;
+        driveMs += ms;
+        pendingM += metres;
+        consumeFuelForDistance((float) metres, kmh);
+        if (pendingM >= 25 || System.currentTimeMillis() - flushedMs > 10_000) flush();
+    }
+
+    private void flush() {
+        flushedMs = System.currentTimeMillis();
+        if (pendingM <= 0) return;
+        float m = (float) pendingM;
+        pendingM = 0;
+        for (String key : new String[]{Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new Date()), Prefs.DIST_TOTAL_M, Prefs.TRIP_A_M, Prefs.TRIP_B_M}) {
+            Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + m);
+        }
+        android.util.Log.d("Trip", "trip " + Math.round(tripMeters) + " m");
+    }
 
     @Override public void onLocationChanged(Location loc) {
         if (loc == null) return;
-        if (obdFresh()) { last = loc; return; }
-        long now = System.currentTimeMillis();
-        if (last != null) {
-            long dtLoc = loc.getTime() - last.getTime();
-            long dtWall = now - lastUpdateMs;
-            long dt = (dtLoc > 200 && dtLoc < 120_000) ? dtLoc : (lastUpdateMs > 0 ? dtWall : 1000L);
-            if (dt > 0 && dt < 120_000) {
-                float dist = last.distanceTo(loc);
-                // Reject implausible GPS jumps while still allowing batched background updates (Songs/Reverse/Settings)
-                if (dist < 10_000f) {
-                    float instMps = dist / (dt / 1000f);
-                    if (instMps <= 80f) { // ignore impossible spikes
-                        tripMeters += dist;
-                        if (dist > 0.5f || instMps > 0.8f) driveMs += dt;
-                        if (dist > 0.5f) {
-                            String key = Prefs.DIST_DAY_PREFIX + dayKeyFmt.format(new Date(now));
-                            Prefs.setFlt(appCtx, key, Prefs.flt(appCtx, key, 0f) + dist);
-                            Prefs.setFlt(appCtx, Prefs.DIST_TOTAL_M, Prefs.flt(appCtx, Prefs.DIST_TOTAL_M, 0f) + dist);
-                            Prefs.setFlt(appCtx, Prefs.TRIP_A_M, Prefs.flt(appCtx, Prefs.TRIP_A_M, 0f) + dist);
-                            Prefs.setFlt(appCtx, Prefs.TRIP_B_M, Prefs.flt(appCtx, Prefs.TRIP_B_M, 0f) + dist);
-                            consumeFuelForDistance(dist, instMps * 3.6f);
-                            lastPersistMs = now;
-                        }
-                    }
+        long el = android.os.SystemClock.elapsedRealtime(), at = loc.getElapsedRealtimeNanos() / 1_000_000L;
+        if (at > el || el - at > 2000) at = el; // some head units stamp fixes wrongly
+        float acc = loc.hasAccuracy() ? loc.getAccuracy() : 10f;
+        boolean gps = LocationManager.GPS_PROVIDER.equals(loc.getProvider());
+        // Network positions can be hundreds of metres out: only a stand-in while there is no GPS
+        if (!gps && ((gpsFixMs > 0 && el - gpsFixMs < 30_000) || (last != null && acc > 500f))) return;
+        if (gps) gpsFixMs = el;
+
+        boolean obd = obdFresh(), exact = gps || acc <= 30f;
+        long now = System.currentTimeMillis(), dt = lastFixMs > 0 ? at - lastFixMs : 0;
+        float v = obd ? obdSpeedMps : loc.hasSpeed() ? loc.getSpeed() : 0f;
+        // A frozen GPS repeats its last fix, speed included. A moving car never reports the very same spot twice.
+        if (!obd && last != null && last.getLatitude() == loc.getLatitude() && last.getLongitude() == loc.getLongitude()) v = 0f;
+        boolean moving = v >= (obd ? 0.3f : 0.6f);
+        if (loc.hasSpeed() && v > 0.6f && !obd) dopplerSeen = true;
+        float away = anchor == null ? 0f : anchor.distanceTo(loc);
+        boolean reanchor = false;
+        if (anchor == null || obd) { // with OBD the distance comes from the car itself
+            reanchor = true;
+        } else if (!exact) {
+            moving = false; // too rough to measure anything
+        } else if (moving && dt <= 3000) {
+            drove((speedMps + v) / 2f * (dt / 1000f), dt, v * 3.6f); // GPS speed is far steadier than positions
+            reanchor = true;
+        } else if (away > Math.max(20f, 2.5f * acc)) {
+            long since = at - anchorMs;
+            float mean = since > 0 ? away / (since / 1000f) : 999f;
+            // Out of a tunnel, or a GPS that reports no speed: count the straight distance. Otherwise it is drift.
+            if (mean <= 60f && since < 45 * 60_000L && (dt > 3000 || !dopplerSeen)) {
+                if (!moving && dt <= 3000) {
+                    v = mean;
+                    moving = true;
                 }
+                drove(away, since, mean * 3.6f);
+            }
+            reanchor = true;
+        } else if (moving) {
+            reanchor = true;
+        } else if (!dopplerSeen && el - movedMs < 4000) { // no-speed GPS, between two countable steps
+            v = speedMps;
+            moving = v > 0f;
+        }
+        if (reanchor && exact) {
+            anchor = loc;
+            anchorMs = at;
+            if (moving) movedMs = el;
+        }
+        if (!moving && pendingM > 0) flush();
+
+        if (last == null || moving || distance(lat, lon, loc) > Math.max(15f, 2f * acc)) {
+            lat = loc.getLatitude();
+            lon = loc.getLongitude();
+        }
+        // Direction only while moving: a standing car has none, and the map must not turn by itself.
+        // Some GPS chips report exactly 0 when they do not know it: work it out from the movement instead.
+        if (moving && v > 1f) {
+            if (loc.hasBearing() && loc.getBearing() != 0f) {
+                bearingDeg = loc.getBearing();
+                turnFrom = loc;
+            } else if (turnFrom == null || turnFrom.distanceTo(loc) > 200f) {
+                turnFrom = loc;
+            } else if (turnFrom.distanceTo(loc) > 7f) {
+                bearingDeg = (turnFrom.bearingTo(loc) + 360f) % 360f;
+                turnFrom = loc;
             }
         }
-        long prevUpdateMs = lastUpdateMs;
-        lastUpdateMs = now;
-        if (loc.hasSpeed()) {
-            speedMps = Math.max(0, loc.getSpeed());
-        } else if (last != null) {
-            float d = last.distanceTo(loc);
-            long dtLoc = loc.getTime() - last.getTime();
-            long dtWall = prevUpdateMs > 0 ? (now - prevUpdateMs) : 1000;
-            long dt = (dtLoc > 200 && dtLoc < 120_000) ? dtLoc : dtWall;
-            if (dt <= 0 || dt > 120_000) dt = 1000;
-            speedMps = Math.max(0, Math.min(80f, d / (dt / 1000f)));
-        } else {
-            speedMps = 0;
-        }
-        // Some GPS chips report exactly 0 when they do not know the direction: work it out from the movement instead
-        if (loc.hasBearing() && loc.getBearing() != 0f) bearingDeg = loc.getBearing();
-        else if (last != null && last.distanceTo(loc) > 2f) bearingDeg = (last.bearingTo(loc) + 360f) % 360f; // bearingTo is -180..180; below 0 means unknown here
         last = loc;
+        lastFixMs = at;
+        fixElapsedMs = at;
+        if (obd) return;
+        lastUpdateMs = now;
+        speedMps = moving ? Math.min(80f, v) : 0f;
         // Smooth displayed speed so the needle/number feels like a real cluster (no jumpy GPS noise).
         if (lastSmoothMs <= 0) {
             smoothSpeedMps = speedMps;

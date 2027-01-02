@@ -47,8 +47,10 @@ public final class BootReceiver extends BroadcastReceiver {
         } catch (Exception ignored) {
         }
         if (attempt == 0) return;
+        if (android.os.Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(c)) return;
         try {
             WindowManager wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) return;
             android.view.View v = new android.view.View(c);
             v.setBackgroundColor(0x01000000);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -57,7 +59,7 @@ public final class BootReceiver extends BroadcastReceiver {
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                     android.graphics.PixelFormat.TRANSLUCENT);
             wm.addView(v, lp);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            H.postDelayed(() -> {
                 try { wm.removeView(v); } catch (Exception ignored) {}
             }, 1200);
         } catch (Exception ignored) {

@@ -52,7 +52,10 @@ $resZip = Join-Path $build 'res.zip'
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
 
 $baseApk = Join-Path $build 'base.apk'
-& $aapt2 link -o $baseApk -I $androidJar --manifest $manifest `
+$assetsArg = @()
+$assetsDir = Join-Path $root 'app\assets'
+if (Test-Path $assetsDir) { $assetsArg = @('-A', $assetsDir) }
+& $aapt2 link -o $baseApk -I $androidJar --manifest $manifest @assetsArg `
     --java $gen --auto-add-overlay --min-sdk-version 26 --target-sdk-version 33 $resZip
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
@@ -72,8 +75,15 @@ if ($LASTEXITCODE -ne 0) { throw 'jar failed' }
 
 $dexDir = Join-Path $build 'dex'
 New-Item -ItemType Directory -Force -Path $dexDir | Out-Null
-& $d8 --min-api 26 --lib $androidJar --output $dexDir $classesJar
-if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
+$r8Jar = Get-ChildItem (Join-Path $sdk 'cmdline-tools\latest\lib\external\com\android\tools\r8') -Recurse -Filter 'r8-*.jar' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+$pgConf = Join-Path $root 'app\proguard.pro'
+if ($r8Jar -and (Test-Path $pgConf)) {
+    & java -cp $r8Jar com.android.tools.r8.R8 --release --min-api 26 --lib $androidJar --pg-conf $pgConf --output $dexDir $classesJar
+    if ($LASTEXITCODE -ne 0) { throw 'r8 failed' }
+} else {
+    & $d8 --release --min-api 26 --lib $androidJar --output $dexDir $classesJar
+    if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
+}
 
 # 5. Add classes.dex (stored uncompressed, as zipalign expects)
 Add-Type -AssemblyName System.IO.Compression

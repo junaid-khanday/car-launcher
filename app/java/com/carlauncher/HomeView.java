@@ -124,7 +124,6 @@ final class HomeView extends View {
     private final RectF mediaVideoBtnRect = new RectF();
     private final RectF[] mediaBtnRects = new RectF[3];
     private final RectF muteRect = new RectF();
-    private final RectF gearVoiceRect = new RectF();
     private final RectF iconsCardRect = new RectF();
     private final RectF[] iconRects = new RectF[QUICK_COUNT];
 
@@ -557,10 +556,17 @@ final class HomeView extends View {
 
         text.setTextAlign(Paint.Align.LEFT);
         text.setTypeface(boldFace);
-        text.setTextSize(Math.max(dp(20), Math.min(dp(34), dtH * 0.42f)));
+        float maxTimeW = dtMidX - dateTimeCardRect.left - dp(28);
+        float tSize = Math.max(dp(18), Math.min(dp(34), dtH * 0.42f));
+        text.setTextSize(tSize);
+        float tw = text.measureText(timeStr);
+        if (tw > maxTimeW && tw > 0f) {
+            tSize = Math.max(dp(14), tSize * (maxTimeW / tw));
+            text.setTextSize(tSize);
+        }
         text.setColor(fg);
-        drawEllipsis(cv, timeStr, dateTimeCardRect.left + dp(18),
-                dateTimeCardRect.centerY() + text.getTextSize() * 0.35f, dtMidX - dateTimeCardRect.left - dp(24));
+        cv.drawText(timeStr, dateTimeCardRect.left + dp(18),
+                dateTimeCardRect.centerY() + tSize * 0.35f, text);
 
         float dtRightX = dtMidX + dp(16);
         float dtRightMax = dateTimeCardRect.right - dp(14) - dtRightX;
@@ -799,23 +805,23 @@ final class HomeView extends View {
     /** Renders real location-based environment silhouettes (trees, city buildings, highway + cars) along the horizon. */
     private void drawEnvHorizon(Canvas cv, float l, float t, float r, float b, int envType) {
         float w = r - l, h = b - t;
-        int sil = night ? 0x66B0BEC5 : 0x6637474F;
+        int sil = night ? 0x38B0BEC5 : 0x3437474F;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(sil);
         if (envType == WeatherClient.ENV_CITY) {
-            float[][] blds = {{0.52f, 0.32f, 0.10f}, {0.63f, 0.42f, 0.09f}, {0.73f, 0.26f, 0.11f},
-                    {0.85f, 0.38f, 0.10f}, {0.38f, 0.22f, 0.11f}};
+            float[][] blds = {{0.52f, 0.30f, 0.10f}, {0.63f, 0.40f, 0.09f}, {0.73f, 0.24f, 0.11f},
+                    {0.85f, 0.36f, 0.10f}, {0.38f, 0.20f, 0.11f}};
             for (float[] bd : blds) {
                 float bx = l + w * bd[0], bw = w * bd[2], bh = h * bd[1];
                 cv.drawRect(bx, b - bh, bx + bw, b, paint);
             }
-            drawTinyCar(cv, l + w * 0.68f, b - dp(5), dp(16), night ? 0x88FFD60A : 0x771C1C1E);
+            drawTinyCar(cv, l + w * 0.68f, b - dp(5), dp(16), night ? 0x55FFD60A : 0x551C1C1E);
         } else if (envType == WeatherClient.ENV_HIGHWAY) {
             cv.drawRect(l, b - dp(6), r, b, paint);
             drawTinyTree(cv, l + w * 0.56f, b - dp(5), dp(18), sil);
             drawTinyTree(cv, l + w * 0.88f, b - dp(5), dp(22), sil);
-            drawTinyCar(cv, l + w * 0.66f, b - dp(7), dp(17), night ? 0x88FF453A : 0x771C1C1E);
-            drawTinyCar(cv, l + w * 0.80f, b - dp(7), dp(14), night ? 0x88FFFFFF : 0x661C1C1E);
+            drawTinyCar(cv, l + w * 0.66f, b - dp(7), dp(17), night ? 0x55FF453A : 0x551C1C1E);
+            drawTinyCar(cv, l + w * 0.80f, b - dp(7), dp(14), night ? 0x55FFFFFF : 0x441C1C1E);
         } else {
             float[][] tr = {{0.46f, 22f}, {0.56f, 30f}, {0.67f, 20f}, {0.78f, 28f}, {0.89f, 24f}};
             for (float[] tree : tr) drawTinyTree(cv, l + w * tree[0], b - dp(2), dp(tree[1]), sil);
@@ -836,7 +842,8 @@ final class HomeView extends View {
     private void drawTinyCar(Canvas cv, float cx, float baseY, float cw, int color) {
         paint.setColor(color);
         float ch = cw * 0.36f;
-        cv.drawRoundRect(new RectF(cx - cw * 0.5f, baseY - ch, cx + cw * 0.5f, baseY), dp(2), dp(2), paint);
+        tmp.set(cx - cw * 0.5f, baseY - ch, cx + cw * 0.5f, baseY);
+        cv.drawRoundRect(tmp, dp(2), dp(2), paint);
         cv.drawRoundRect(new RectF(cx - cw * 0.28f, baseY - ch * 1.65f, cx + cw * 0.24f, baseY - ch * 0.7f), dp(2), dp(2), paint);
     }
 
@@ -1585,12 +1592,6 @@ final class HomeView extends View {
         return "AQI hazardous";
     }
 
-    private static String formatElapsed(long ms) {
-        long mins = Math.max(0, ms / 60000);
-        if (mins < 60) return mins + " min parked";
-        return (mins / 60) + "h " + (mins % 60) + "m parked";
-    }
-
     private void drawEllipsis(Canvas cv, String s, float x, float y, float maxW) {
         if (s == null || s.isEmpty() || maxW <= 4) return;
         if (text.measureText(s) <= maxW) { cv.drawText(s, x, y, text); return; }
@@ -1862,14 +1863,6 @@ final class HomeView extends View {
         else handler.postDelayed(() -> actions.speakWeather(msg), 4500);
     }
 
-    private static String buildInitialWeatherSummary(WeatherClient.Info info) {
-        if (info.text == null || info.text.isEmpty()) return null;
-        StringBuilder sb = new StringBuilder("Current weather");
-        if (!Float.isNaN(info.celsius)) sb.append(", ").append(Math.round(info.celsius)).append(" degrees");
-        sb.append(", ").append(info.text).append('.');
-        return sb.toString();
-    }
-
     private static String buildBadWeatherWarning(WeatherClient.Info info) {
         int code = info.code;
         if (code >= 95) {
@@ -1902,17 +1895,6 @@ final class HomeView extends View {
             }
         }
         return null;
-    }
-
-    private void toggleParkingTimer() {
-        long start = Prefs.lng(c, Prefs.PARKING_START, 0);
-        if (start > 0) {
-            Prefs.setLng(c, Prefs.PARKING_START, 0);
-            Toast.makeText(c, "Parking timer stopped", Toast.LENGTH_SHORT).show();
-        } else {
-            Prefs.setLng(c, Prefs.PARKING_START, System.currentTimeMillis());
-            Toast.makeText(c, "Parking timer started", Toast.LENGTH_SHORT).show();
-        }
     }
 
     private void launchSearch(String query) {

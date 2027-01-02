@@ -1,0 +1,11 @@
+# Local IDE / build junk
+.vs/
+*.user
+*.suo
+
+# Test capture artifacts (generated on demand)
+/*.png
+tools/*.png
+
+# Optional offline build output
+car-launcher-offline.apk

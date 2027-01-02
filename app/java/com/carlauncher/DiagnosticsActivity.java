@@ -62,8 +62,8 @@ public final class DiagnosticsActivity extends Activity {
         row("Song names access", yesNo(MediaHub.hasPermission(this)), null);
         row("Weather / internet", Prefs.internetAvailable(this) ? yesNo(Prefs.weatherEnabled(this)) : "Offline build", null);
         row("Welcome sound", Welcome.label(Welcome.choice(this)), () -> Welcome.preview(this));
-        row("Background trip service", yesNo(Prefs.bool(this, Prefs.DRIVE_SERVICE, false)), null);
-        row("Open at start", yesNo(Prefs.bool(this, Prefs.OPEN_AT_START, false)), null);
+        row("Background trip service", yesNo(Prefs.bool(this, Prefs.DRIVE_SERVICE, true)), null);
+        row("Open at start", yesNo(Prefs.bool(this, Prefs.OPEN_AT_START, true)), null);
         row("Floating Back chip", yesNo(FloatingBackService.enabled(this)), null);
         row("OBD-II plug", plug.isEmpty() ? "Not set" : ObdClient.status(),
                 () -> startActivity(new Intent(this, EngineActivity.class)));

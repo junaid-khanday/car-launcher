@@ -53,26 +53,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private final Runnable hideVideoControls = new Runnable() {
         @Override public void run() { setVideoControlsVisible(false); }
     };
-    private FrameLayout mapHost;
-    private WebView mapWeb;
-    private View mapCloseBtn;
-    private TextView mapFullBtn;
-    private TextView mapNavMain;
-    private TextView mapNavSub;
-    private android.view.View mapNavBox;
-    private boolean mapOpen;
-    private boolean mapFullscreen;
     private NavVoice navVoice;
     private BtCallMonitor btMonitor;
     private View btCallBanner;
-    private final Runnable navVoiceTick = new Runnable() {
-        @Override public void run() {
-            if (mapOpen && navVoice != null && trip != null && trip.hasCoords()) {
-                navVoice.onGps(trip.latitude(), trip.longitude());
-                uiHandler.postDelayed(this, 1500);
-            }
-        }
-    };
     // Drive alerts: overspeed warning + gear shift voice (works without map/nav)
     private int lastAnnouncedGear = -1;
     private long lastOverspeedVoiceMs = 0;
@@ -87,16 +70,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
             checkDriveAlerts();
             uiHandler.postDelayed(this, (trip != null && trip.displaySpeedKmh() > 2f) ? 700 : 1200);
         }
-    };    private long lastMapNavHandoff;
-    private long lastMapUserTap;
-    private long lastPausedAtMs;
-    private String lastMapNavKey = "";
-    private String pendingGeoSaveKey = null;
-    private String pendingGeoSaveLabel = null;
-    private android.widget.TextView mapSavePlaceBtn;
-    private final Runnable hideMapControls = new Runnable() {
-        @Override public void run() { setMapControlsVisible(false); }
     };
+    private long lastPausedAtMs;
     private MediaHub media;
     private TripTracker trip;
     private AudioManager audio;
@@ -105,9 +80,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable videoBoundsSync = new Runnable() {
         @Override public void run() {
-            if (videoOpen) syncVideoOverlay();
-            if (mapOpen) syncMapOverlay();
-            if (videoOpen || mapOpen) uiHandler.postDelayed(this, 2500);
+            if (videoOpen) {
+                syncVideoOverlay();
+                uiHandler.postDelayed(this, 2500);
+            }
         }
     };
 
@@ -147,19 +123,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                     Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
         }
         ObdClient.start(this);
-        if (btMonitor == null) {
-            btMonitor = new BtCallMonitor(this, new BtCallMonitor.Listener() {
-                @Override public void onCallStateChanged(int state, String numberOrName) {
-                    uiHandler.post(() -> updateBtCallBanner(state, numberOrName));
-                }
-                @Override public void onBtConnectionChanged(String deviceName) {
-                    uiHandler.post(() -> {
-                        if (media != null) media.refresh();
-                        if (view != null) view.invalidate();
-                    });
-                }
-            });
-        }
+        ensureBtMonitor();
         btMonitor.start();
         DriveService.sync(this);
         Welcome.maybe(this);
@@ -192,25 +156,13 @@ public final class MainActivity extends android.app.Activity implements HomeView
             Welcome.resetHeard();
             Welcome.maybe(this);
             if (view != null) view.resetWeatherAnnouncement();
-        DriveService.sync(this);
         }
+        DriveService.sync(this);
         view.onResume();
         applyWindowMode();
         FloatingBackService.sync(this);
         ObdClient.start(this);
-        if (btMonitor == null) {
-            btMonitor = new BtCallMonitor(this, new BtCallMonitor.Listener() {
-                @Override public void onCallStateChanged(int state, String numberOrName) {
-                    uiHandler.post(() -> updateBtCallBanner(state, numberOrName));
-                }
-                @Override public void onBtConnectionChanged(String deviceName) {
-                    uiHandler.post(() -> {
-                        if (media != null) media.refresh();
-                        if (view != null) view.invalidate();
-                    });
-                }
-            });
-        }
+        ensureBtMonitor();
         btMonitor.start();
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -231,12 +183,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
             moveVideoToBgOverlay(false);
             if (videoWeb != null) { videoWeb.onResume(); if (!videoIsLocal) { videoWeb.resumeTimers(); scheduleBgResumeBurst(); } }
             syncVideoOverlay();
-        }
-        if (mapOpen) {
-            if (mapWeb != null) mapWeb.onResume();
-            syncMapOverlay();
-        }
-        if (videoOpen || mapOpen) {
             uiHandler.removeCallbacks(videoBoundsSync);
             uiHandler.post(videoBoundsSync);
         }
@@ -257,7 +203,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
             videoWeb.resumeTimers();
             scheduleBgResumeBurst();
         }
-        if (mapWeb != null) mapWeb.onPause();
         if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
         view.onPause();
         super.onPause();
@@ -288,18 +233,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (level >= TRIM_MEMORY_RUNNING_CRITICAL || (level >= TRIM_MEMORY_BACKGROUND && !videoOpen)) {
             if (videoWeb != null && !videoOpen) closeInCardVideo();
         }
-        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || (level >= TRIM_MEMORY_BACKGROUND && !mapOpen)) {
-            if (mapWeb != null && !mapOpen) closeInCardMap();
-        }
     }
 
     @Override protected void onDestroy() {
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.removeCallbacks(driveAlertTick);
-        uiHandler.removeCallbacks(navVoiceTick);
-        uiHandler.removeCallbacks(driveAlertTick);
         closeInCardVideo();
-        closeInCardMap();
         if (navVoice != null) { navVoice.release(); navVoice = null; }
         view.onDestroy();
         media.close();
@@ -545,16 +484,23 @@ public final class MainActivity extends android.app.Activity implements HomeView
             }
         }
     }
-    private void ensureNavVoice() {
-        if (navVoice == null) navVoice = new NavVoice(this, (main, sub) -> {
-            if (mapNavMain != null) mapNavMain.setText(main == null ? "" : main);
-            if (mapNavSub != null) mapNavSub.setText(sub == null ? "" : sub);
-            if (mapNavBox != null) {
-                boolean show = (main != null && !main.isEmpty()) || (sub != null && !sub.isEmpty());
-                mapNavBox.setVisibility((mapOpen && show) ? View.VISIBLE : View.GONE);
-                if (mapOpen && show) mapNavBox.bringToFront();
+    private void ensureBtMonitor() {
+        if (btMonitor != null) return;
+        btMonitor = new BtCallMonitor(this, new BtCallMonitor.Listener() {
+            @Override public void onCallStateChanged(int state, String numberOrName) {
+                uiHandler.post(() -> updateBtCallBanner(state, numberOrName));
+            }
+            @Override public void onBtConnectionChanged(String deviceName) {
+                uiHandler.post(() -> {
+                    if (media != null) media.refresh();
+                    if (view != null) view.invalidate();
+                });
             }
         });
+    }
+
+    private void ensureNavVoice() {
+        if (navVoice == null) navVoice = new NavVoice(this);
     }
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         if (req == REQ_LOCATION) {
@@ -1135,34 +1081,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
         applyScaledWebLayout(videoWeb, cardW, cardH, fullscreen);
     }
 
-    /**
-     * Keep the map WebView at full display resolution whenever it is in fullscreen or showing
-     * the clean route-only card, changing only its View scale to fit the card. Chromium never
-     * resizes between those two states, so toggling fullscreen does not blank or re-buffer tiles.
-     */
-    private void applyMapWebLayout(int cardW, int cardH, boolean fullscreen, boolean routeCard) {
-        if (mapWeb == null) return;
-        int fullW = Math.max(1, root.getWidth());
-        int fullH = Math.max(1, root.getHeight());
-        mapWeb.setPivotX(0f);
-        mapWeb.setPivotY(0f);
-        FrameLayout.LayoutParams wlp = (FrameLayout.LayoutParams) mapWeb.getLayoutParams();
-        wlp.gravity = Gravity.TOP | Gravity.START;
-        if (fullscreen || routeCard) {
-            if (wlp.width != fullW || wlp.height != fullH) {
-                wlp.width = fullW;
-                wlp.height = fullH;
-                mapWeb.setLayoutParams(wlp);
-            }
-            float sx = fullscreen ? 1f : cardW / (float) fullW;
-            float sy = fullscreen ? 1f : cardH / (float) fullH;
-            if (mapWeb.getScaleX() != sx) mapWeb.setScaleX(sx);
-            if (mapWeb.getScaleY() != sy) mapWeb.setScaleY(sy);
-        } else {
-            applyScaledWebLayout(mapWeb, cardW, cardH, false);
-        }
-    }
-
     private void syncVideoOverlay() {
         if (!videoOpen || videoHost == null) return;
         boolean movingFast = false; // Never auto-pause YouTube while driving or navigating
@@ -1264,7 +1182,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         videoCtrlPill = null;
         videoFullBtn = null;
         uiHandler.removeCallbacks(hideVideoControls);
-        if (!mapOpen) uiHandler.removeCallbacks(videoBoundsSync);
+        uiHandler.removeCallbacks(videoBoundsSync);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (localVideo != null) {
             try { localVideo.stopPlayback(); } catch (Throwable ignored) {}
@@ -1289,182 +1207,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
 
     @Override public boolean isInCardVideoOpen() { return videoOpen; }
 
-    // ---- One-tap in-card Google Maps Go (ultra-lightweight PWA, scaled >= 540px, fullscreen toggle) ----
-    private String buildMapUrl(String destOrQuery) {
-        boolean hasGps = trip.hasCoords();
-        double lat = hasGps ? trip.latitude() : Prefs.flt(this, Prefs.WX_LAT, 0f);
-        double lon = hasGps ? trip.longitude() : Prefs.flt(this, Prefs.WX_LON, 0f);
-        boolean hasLoc = hasGps || (Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001);
-        String ll = hasLoc ? String.format(java.util.Locale.US, "%.6f,%.6f", lat, lon) : "";
-
-        if (destOrQuery != null && destOrQuery.startsWith("search:")) {
-            String q = destOrQuery.substring("search:".length()).trim();
-            if (hasLoc) {
-                return "https://www.google.com/maps/search/" + android.net.Uri.encode(q)
-                        + "/@" + ll + ",14z?force=pwa";
-            }
-            return "https://www.google.com/maps/search/?api=1&query="
-                    + android.net.Uri.encode(q) + "&force=pwa";
-        }
-        if (destOrQuery != null && !destOrQuery.trim().isEmpty()) {
-            String dest = destOrQuery.trim();
-            if (dest.startsWith("geo:")) {
-                int qi = dest.indexOf("q=");
-                if (qi >= 0) dest = android.net.Uri.decode(dest.substring(qi + 2));
-                else dest = dest.substring(4);
-            }
-            if (hasLoc) {
-                return "https://www.google.com/maps/dir/?api=1&origin=My+Location"
-                        + "&destination=" + android.net.Uri.encode(dest) + "&force=pwa";
-            }
-            return "https://www.google.com/maps/dir/?api=1&origin=My+Location&destination="
-                    + android.net.Uri.encode(dest) + "&force=pwa";
-        }
-        if (hasLoc) {
-            return "https://www.google.com/maps/@" + ll + ",15z?force=pwa";
-        }
-        return "https://www.google.com/maps?force=pwa";
-    }
-
-    private void loadMapEmbed(String url) {
-        if (mapWeb == null) return;
-        mapWeb.loadUrl(url);
-    }
-
-    /**
-     * Google Maps web/PWA tries to hand Directions/Start off to the native app via intent://,
-     * google.navigation: or geo: URLs. Keep every tap inside the card WebView (like the video
-     * card) so directions/navigation info stays on the card and never leaves a PiP map behind.
-     * Automatic app-handoff prompts are ignored; only a recent trusted tap navigates in-card.
-     */
-    private boolean handleMapSchemeUrl(WebView v, String u, boolean userGesture) {
-        if (u == null || u.startsWith("http://") || u.startsWith("https://")) return false;
-        String fallback = null;
-        try {
-            if (u.startsWith("intent:")) {
-                Intent parsed = Intent.parseUri(u, Intent.URI_INTENT_SCHEME);
-                fallback = parsed.getStringExtra("S.browser_fallback_url");
-                // Dynamic-link intents (maps.app.goo.gl/?link=https://www.google.com/maps/dir/...)
-                // carry the directions URL in the intent's data URI, not as an extra.
-                String data = parsed.getData() != null ? parsed.getData().toString() : null;
-                String link = parsed.getStringExtra("link");
-                if (link == null && data != null) {
-                    link = android.net.Uri.parse(data).getQueryParameter("link");
-                    if (link == null) link = data;
-                }
-                if (link != null && link.startsWith("http")
-                        && (fallback == null || !fallback.contains("/maps/dir/"))) fallback = link;
-                else if (fallback == null && data != null && (data.startsWith("google.navigation:") || data.startsWith("geo:"))) fallback = schemeToMapsUrl(data);
-            } else if (u.startsWith("google.navigation:")) {
-                String rest = u.substring("google.navigation:".length());
-                int qi = rest.indexOf("q=");
-                String dest = qi >= 0 ? rest.substring(qi + 2) : rest;
-                int amp = dest.indexOf('&');
-                if (amp >= 0) dest = dest.substring(0, amp);
-                dest = android.net.Uri.decode(dest.replace('+', ' '));
-                fallback = "https://www.google.com/maps/dir/?api=1&destination="
-                        + android.net.Uri.encode(dest) + "&force=pwa";
-            } else if (u.startsWith("geo:")) {
-                String rest = u.substring(4);
-                int qi = rest.indexOf("q=");
-                String q = qi >= 0 ? rest.substring(qi + 2) : rest;
-                int amp = q.indexOf('&');
-                if (amp >= 0) q = q.substring(0, amp);
-                q = android.net.Uri.decode(q.replace('+', ' '));
-                fallback = "https://www.google.com/maps/search/?api=1&query="
-                        + android.net.Uri.encode(q) + "&force=pwa";
-            }
-        } catch (Exception ignored) {}
-        boolean realTap = userGesture || (System.currentTimeMillis() - lastMapUserTap < 4000);
-        if (fallback == null || !fallback.startsWith("http")) {
-            if (u.startsWith("google.navigation:") || u.contains("scheme=google.navigation")) triggerInCardNavStart(extractNavDest(u), v.getUrl());
-            return true;
-        }
-        // Ensure directions start from current GPS when Maps handoff has no origin (common on longer routes).
-        if (fallback.contains("/maps/dir/") && !fallback.contains("origin=") && trip != null && trip.hasCoords()) {
-            String sep = fallback.contains("?") ? "&" : "?";
-            fallback = fallback + sep + "origin=" + trip.latitude() + "," + trip.longitude();
-            if (!fallback.contains("travelmode=")) fallback = fallback + "&travelmode=driving";
-        }
-        long now = System.currentTimeMillis();
-        if (now - lastMapNavHandoff < 1200) return true;
-        String rk = routeKey(fallback);
-        String cur = v.getUrl() == null ? "" : v.getUrl();
-        if (!rk.isEmpty() && rk.equals(routeKey(cur))) {
-            if (u.startsWith("google.navigation:") || u.contains("scheme=google.navigation")) triggerInCardNavStart(extractNavDest(u), cur);
-            return true;
-        }
-        // Allow real map intents (Directions/Start/search) even when WebView doesn't flag a gesture.
-        boolean mapIntent = u.startsWith("intent:")
-                || u.startsWith("google.navigation:")
-                || u.startsWith("geo:")
-                || fallback.contains("google.com/maps")
-                || fallback.contains("/maps/");
-        if (!realTap && !mapIntent) return true;
-        lastMapNavHandoff = now;
-        lastMapNavKey = rk;
-        final String fb = fallback;
-        v.post(() -> v.loadUrl(fb));
-        if (u.startsWith("google.navigation:") || u.contains("scheme=google.navigation")) triggerInCardNavStart(extractNavDest(u), fb);
-        return true;
-    }
-
-    /** Destination key of a /maps/dir/... URL, ignoring coordinates, zoom and tracking params. */
-    private String schemeToMapsUrl(String u) {
-        if (u.startsWith("google.navigation:")) {
-            String dest = extractNavDest(u);
-            String orig = (trip != null && trip.hasCoords())
-                    ? (trip.latitude() + "," + trip.longitude()) : "My+Location";
-            return "https://www.google.com/maps/dir/?api=1&origin=" + orig
-                    + "&destination=" + android.net.Uri.encode(dest)
-                    + "&travelmode=driving&force=pwa";
-        }
-        if (u.startsWith("geo:")) {
-            String rest = u.substring(4);
-            int qi = rest.indexOf("q=");
-            String q = qi >= 0 ? rest.substring(qi + 2) : rest;
-            int amp = q.indexOf('&');
-            if (amp >= 0) q = q.substring(0, amp);
-            q = android.net.Uri.decode(q.replace('+', ' '));
-            return "https://www.google.com/maps/search/?api=1&query="
-                    + android.net.Uri.encode(q) + "&force=pwa";
-        }
-        return null;
-    }
-
-    private static String extractNavDest(String u) {
-        if (u == null) return "";
-        int qi = u.indexOf("q=");
-        String dest = qi >= 0 ? u.substring(qi + 2) : u;
-        int amp = dest.indexOf('&');
-        if (amp >= 0) dest = dest.substring(0, amp);
-        int hash = dest.indexOf('#');
-        if (hash >= 0) dest = dest.substring(0, hash);
-        return android.net.Uri.decode(dest.replace('+', ' ')).trim();
-    }
-
-    private void triggerInCardNavStart(String dest, String url) {
-        if (navVoice == null) return;
-        String d = (dest == null || dest.isEmpty()) ? "destination" : dest;
-        if (mapNavMain != null) mapNavMain.setText("Navigating to " + d);
-        if (mapNavBox != null) {
-            mapNavBox.setVisibility(View.VISIBLE);
-            mapNavBox.bringToFront();
-        }
-    }
-
-    private static String routeKey(String url) {
-        int i = url.indexOf("/maps/dir/");
-        if (i < 0) return "";
-        String s = url.substring(i + 10);
-        int at = s.indexOf("/@");
-        if (at >= 0) s = s.substring(0, at);
-        int q = s.indexOf('?');
-        if (q >= 0) s = s.substring(0, q);
-        int slash = s.lastIndexOf('/');
-        return slash >= 0 ? s.substring(slash + 1) : s;
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
     @Override public void openFullMap(String destOrQuery) {
         launchGoogleMapsApp(destOrQuery);
@@ -1475,7 +1217,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     private void launchGoogleMapsApp(String destOrQuery) {
-        closeInCardMap();
         try {
             Intent intent;
             if (destOrQuery != null && destOrQuery.startsWith("search:")) {
@@ -1515,408 +1256,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
             Toast.makeText(this, "Google Maps app not found", Toast.LENGTH_SHORT).show();
         }
     }
-
-    private void openInCardWebMapLegacyUnused(String destOrQuery) {
-        if (!Prefs.internetAvailable(this)) {
-            Toast.makeText(this, "Offline build ÃŽâ€œÃƒâ€¡ÃƒÂ¶ internet disabled", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String url = buildMapUrl(destOrQuery);
-        if (mapOpen && mapWeb != null) {
-            loadMapEmbed(url);
-            showMapControlsTemporarily();
-            syncMapOverlay();
-            return;
-        }
-        closeInCardMap();
-
-        final float rad = dp(14);
-        mapHost = new FrameLayout(this);
-        mapHost.setBackgroundColor(0xFFF2F2F7);
-        mapHost.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View v, Outline outline) {
-                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), mapFullscreen ? 0f : rad);
-            }
-        });
-        mapHost.setClipToOutline(true);
-
-        if (navVoice == null) navVoice = new NavVoice(this, (main, sub) -> {
-            if (mapNavMain != null) mapNavMain.setText(main);
-            if (mapNavSub != null) mapNavSub.setText(sub);
-            if (mapNavBox != null) { boolean show = main != null && !main.isEmpty(); mapNavBox.setVisibility(show ? View.VISIBLE : View.GONE); if (show) mapNavBox.bringToFront(); }
-        });
-        mapWeb = new WebView(this);
-        // Window is already hardware accelerated; omit extra offscreen WebView FBO layer to save GPU RAM on 500MB devices
-        mapWeb.addJavascriptInterface(new Object() {
-            @android.webkit.JavascriptInterface public void onTap() {
-                lastMapUserTap = System.currentTimeMillis();
-            }
-            @android.webkit.JavascriptInterface public void onRoute(String summary, String dest, String url) {
-                // Keep original map announcements only.
-            }
-            @android.webkit.JavascriptInterface public void onRouteEnd() {
-                // Keep original map announcements only.
-            }
-        }, "carTap");
-        mapWeb.setBackgroundColor(0xFFF2F2F7);
-        WebSettings ws = mapWeb.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setGeolocationEnabled(true);
-        ws.setUseWideViewPort(true);
-        ws.setLoadWithOverviewMode(true);
-        ws.setSupportMultipleWindows(true);
-        ws.setJavaScriptCanOpenWindowsAutomatically(true);
-        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-        if (android.os.Build.VERSION.SDK_INT >= 23) ws.setOffscreenPreRaster(false);
-        mapWeb.setWebChromeClient(new WebChromeClient() {
-            @Override public boolean onCreateWindow(WebView view, boolean isDialog,
-                                                     boolean isUserGesture, android.os.Message resultMsg) {
-                // Google Maps sometimes opens Directions / Start in a new window.
-                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-                transport.setWebView(mapWeb);
-                resultMsg.sendToTarget();
-                return true;
-            }
-            @Override public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback cb) {
-                boolean trusted = origin != null && (origin.contains("google.") || origin.contains("openstreetmap."));
-                cb.invoke(origin, trusted, false);
-            }
-        });
-        mapWeb.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
-                String u = req.getUrl() != null ? req.getUrl().toString() : "";
-                boolean gesture = android.os.Build.VERSION.SDK_INT >= 24 && req.hasGesture();
-                return handleMapSchemeUrl(v, u, gesture);
-            }
-            @Override public boolean shouldOverrideUrlLoading(WebView v, String u) {
-                return handleMapSchemeUrl(v, u, false);
-            }
-            @Override public void onPageFinished(WebView v, String u) {
-                applyMapCardCss();
-                syncMapOverlay();
-                uiHandler.postDelayed(() -> applyMapCardCss(), 1000);
-                uiHandler.postDelayed(() -> applyMapCardCss(), 2500);
-            }
-            @Override public void doUpdateVisitedHistory(WebView v, String u, boolean isReload) {
-                applyMapCardCss();
-                syncMapOverlay();
-            }
-            @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
-                if (req.isForMainFrame()) {
-                    String html = "<html><body style='margin:0;background:#171313;color:#F2ECE4;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:12px;box-sizing:border-box'>"
-                            + "<div><div style='color:#D4BE82;font-weight:bold;font-size:14px;margin-bottom:6px'>Map unavailable</div>"
-                            + "<div style='font-size:11px;color:#A69C91'>Check Wi-Fi connection or tap &times; to close</div></div></body></html>";
-                    v.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
-                }
-            }
-        });
-        mapWeb.setHorizontalScrollBarEnabled(false);
-        mapWeb.setVerticalScrollBarEnabled(false);
-        mapWeb.setOnTouchListener((v, ev) -> {
-            if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) showMapControlsTemporarily();
-            return false;
-        });
-
-        mapHost.addView(mapWeb, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        TextView closeBtn = floatChip("\u00D7", v -> closeInCardMap());
-        mapCloseBtn = closeBtn;
-        closeBtn.setElevation(dp(12));
-        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
-                (int) dp(30), (int) dp(30), Gravity.TOP | Gravity.END);
-        clp.topMargin = (int) dp(5);
-        clp.rightMargin = (int) dp(5);
-        mapHost.addView(closeBtn, clp);
-
-        mapFullBtn = floatChip("\u2197", v -> { showMapControlsTemporarily(); toggleMapFullscreen(); });
-        mapFullBtn.setElevation(dp(12));
-        mapFullBtn.setOnLongClickListener(v -> {
-            Intent m = Shortcuts.maps(this);
-            closeInCardMap();
-            if (m != null) launchWithoutRecord(m);
-            return true;
-        });
-        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                (int) dp(30), (int) dp(30), Gravity.TOP | Gravity.START);
-        flp.topMargin = (int) dp(5);
-        flp.leftMargin = (int) dp(5);
-        mapHost.addView(mapFullBtn, flp);
-
-        mapSavePlaceBtn = floatChip("Save place", v -> savePickedMapPlace());
-        mapSavePlaceBtn.setTextSize(12);
-        mapSavePlaceBtn.setElevation(dp(12));
-        FrameLayout.LayoutParams spl = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, (int) dp(34), Gravity.BOTTOM | Gravity.START);
-        spl.leftMargin = (int) dp(8);
-        spl.bottomMargin = (int) dp(8);
-        mapHost.addView(mapSavePlaceBtn, spl);
-        mapSavePlaceBtn.setVisibility(pendingGeoSaveKey == null ? View.GONE : View.VISIBLE);
-
-        android.widget.LinearLayout navBox = new android.widget.LinearLayout(this);
-        navBox.setOrientation(android.widget.LinearLayout.VERTICAL);
-        navBox.setPadding((int) dp(10), (int) dp(5), (int) dp(10), (int) dp(5));
-        GradientDrawable navBg = new GradientDrawable();
-        navBg.setColor(0xEE141416);
-        navBg.setStroke(Math.max(1, (int) dp(1)), 0x550A84FF);
-        navBg.setCornerRadius(dp(9));
-        navBox.setBackground(navBg);
-        navBox.setElevation(dp(12));
-        navBox.setVisibility(View.GONE);
-        TextView navMain = new TextView(this);
-        navMain.setTextColor(0xFFFFFFFF);
-        navMain.setTextSize(12);
-        navMain.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        navMain.setSingleLine(true);
-        navMain.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        TextView navSub = new TextView(this);
-        navSub.setTextColor(0xFFD1D1D6);
-        navSub.setTextSize(10);
-        navSub.setSingleLine(true);
-        navSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        navBox.addView(navMain);
-        navBox.addView(navSub);
-        mapNavBox = navBox;
-        mapNavMain = navMain;
-        mapNavSub = navSub;
-        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.START);
-        nlp.leftMargin = (int) dp(6);
-        nlp.rightMargin = (int) dp(6);
-        nlp.bottomMargin = (int) dp(6);
-        mapHost.addView(navBox, nlp);
-
-        RectF b = view.mapCardBounds();
-        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
-                Math.max(100, Math.round(b.width())), Math.max(100, Math.round(b.height())));
-        hlp.leftMargin = Math.round(b.left);
-        hlp.topMargin = Math.round(b.top);
-        root.addView(mapHost, hlp);
-        applyScaledWebLayout(mapWeb, hlp.width, hlp.height, false);
-        loadMapEmbed(url);
-        mapOpen = true;
-        mapFullscreen = false;
-        showMapControlsTemporarily();
-        uiHandler.removeCallbacks(videoBoundsSync);
-        uiHandler.removeCallbacks(driveAlertTick);
-        uiHandler.postDelayed(videoBoundsSync, 1500);
-        uiHandler.removeCallbacks(navVoiceTick);
-        uiHandler.removeCallbacks(driveAlertTick);
-        // Keep original map announcements only; do not poll NavVoice route TTS.
-        view.invalidate();
-    }
-
-    private void applyMapCardCss() {
-        if (mapWeb == null) return;
-        // Route-only mode is a single class on <html>; Google's own inline styles are never
-        // overwritten, so fullscreen toggles never leave the map canvas blank or mis-sized.
-        mapWeb.evaluateJavascript(
-                "(function(){var fullscreen=" + (mapFullscreen ? "true" : "false") + ";"
-                + "var id='cl-map-css';var s=document.getElementById(id);"
-                + "if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}"
-                + "var css='*{-webkit-tap-highlight-color:transparent!important;outline:none!important}"
-                + "html,body{margin:0!important;padding:0!important;overflow:hidden!important}"
-                + "html.cl-route-only body>*:not(#app):not(script):not(style){display:none!important}"
-                + "html.cl-route-only #app{top:0!important;left:0!important;width:100%!important;height:100%!important}"
-                + "html.cl-route-only #app>*{display:none!important}"
-                + "html.cl-route-only #app>.cl-map-anc{display:block!important;position:absolute!important;"
-                + "top:0!important;left:0!important;width:100%!important;height:100%!important;"
-                + "max-width:none!important;max-height:none!important;transform:none!important}"
-                + "html.cl-route-only [data-test-id=moc]{width:100%!important;height:100%!important;"
-                + "max-width:none!important;max-height:none!important;transform:none!important}';"
-                + "if(s.textContent!==css)s.textContent=css;"
-                + "var btns=document.querySelectorAll('a,button,[role=\"button\"]');"
-                + "for(var i=0;i<btns.length;i++){"
-                + "var tx=(btns[i].innerText||'').trim().toLowerCase();"
-                + "if(tx==='stay on web'||tx==='continue on web'||tx==='keep using web'){"
-                + "try{btns[i].click();}catch(e){}"
-                + "}else if(tx==='open app'||tx==='use the app'||tx==='get the app'||tx==='open in app'){"
-                + "btns[i].style.setProperty('display','none','important');"
-                + "}"
-                + "}if(!window.__carTapBound){window.__carTapBound=1;"
-                + "var f=function(e){if(e.isTrusted){try{carTap.onTap();}catch(err){}}};"
-                + "document.addEventListener('touchend',f,true);"
-                + "document.addEventListener('click',f,true);}"
-                + "var root=document.documentElement;"
-                + "var route=!fullscreen&&location.pathname.indexOf('/maps/dir/')>=0;"
-                + "var anc=document.querySelector('.cl-map-anc');"
-                + "if(route){"
-                + "var moc=document.querySelector('[data-test-id=moc]');"
-                + "var app=document.getElementById('app');"
-                + "if(moc&&app){"
-                + "if(!anc){anc=moc;while(anc.parentElement&&anc.parentElement!==app)anc=anc.parentElement;"
-                + "anc.classList.add('cl-map-anc');}"
-                + "if(!root.classList.contains('cl-route-only')){"
-                + "root.classList.add('cl-route-only');"
-                + "try{window.dispatchEvent(new Event('resize'));}catch(e){}"
-                + "setTimeout(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}},250);}"
-                + "}}else{"
-                + "root.classList.remove('cl-route-only');"
-                + "if(anc)anc.classList.remove('cl-map-anc');}"
-                // Announce destination + ETA and start in-card voice guidance when a route loads.
-                + "var dest='',dm=(document.title||'').match(/Get directions[^]*?\\bto\\s+(.+?)\\s+-\\s+Google Maps/);"
-                + "if(dm)dest=dm[1];"
-                + "else{var di=document.querySelector('input[aria-label*=destination],input[placeholder*=destination]');"
-                + "if(di)dest=di.value||'';}if(!dest&&location.pathname.indexOf('/maps/dir/')>=0){var pts=location.pathname.split('/maps/dir/')[1].split('/');if(pts.length>=2&&pts[1]&&!pts[1].startsWith('@')&&!pts[1].startsWith('data='))dest=decodeURIComponent(pts[1].replace(/\\+/g,' '));else{var qp=new URLSearchParams(location.search).get('destination');if(qp)dest=qp;}}"
-                + "var summary='',els2=document.querySelectorAll('div,span,button');"
-                + "for(var q=0;q<els2.length&&!summary;q++){"
-                + "if(els2[q].children.length>4)continue;"
-                + "var tx2=(els2[q].textContent||'').replace(/\\s+/g,' ').trim();if(tx2.length>140)continue;"
-                + "var sm=tx2.match(/^(?:(?:\\d+\\s*(?:d|day|days))\\s*)?(?:(?:\\d+\\s*(?:h|hr|hrs|hour|hours))\\s*)?(?:\\d+\\s*min)\\b.*/i);"
-                + "if(!sm)sm=tx2.match(/^(?:\\d+\\s*(?:h|hr|hrs|hour|hours))(?:\\s*\\d+\\s*min)?\\b.*/i);"
-                + "if(sm){summary=sm[0].split(/\\b(?:Start|Details|Steps|Preview|Arrive)\\b/)[0].trim().slice(0,140);}}"
-                + "var oi=document.querySelector('input[aria-label*=\"starting point\" i],input[placeholder*=\"starting point\" i]');"
-                + "if(oi&&!oi.value&&!oi.dataset.clOriginSet&&document.activeElement!==oi){"
-                + "oi.dataset.clOriginSet='1';"
-                + "var pick=function(){var opts=document.querySelectorAll('[role=\"option\"],button,li,div');"
-                + "for(var k=0;k<opts.length;k++){if(opts[k].children.length>3)continue;"
-                + "var ot=(opts[k].textContent||'').trim().toLowerCase();"
-                + "if(ot==='your location'||ot==='my location'||ot==='current location'){try{opts[k].click();return true;}catch(e){}}}"
-                + "return false;};"
-                + "if(!pick()){try{oi.focus();}catch(e){}setTimeout(pick,250);}}"
-                + "var navKey=(location.pathname.indexOf('/maps/dir/')>=0)?((dest||'route')+'|'+(summary||location.pathname)):'';"
-                + "if(navKey&&navKey!==window.__clNavKey){window.__clNavKey=navKey;"
-                + "carTap.onRoute(summary,dest,location.href);}"
-                + "else if(!navKey&&window.__clNavKey){window.__clNavKey='';try{carTap.onRouteEnd();}catch(e){}}"
-                + "})();", null);
-    }
-
-    private void showMapControlsTemporarily() {
-        setMapControlsVisible(true);
-        uiHandler.removeCallbacks(hideMapControls);
-        if (mapFullscreen) uiHandler.postDelayed(hideMapControls, 3500);
-    }
-
-    private void setMapControlsVisible(boolean show) {
-        int vis = show ? View.VISIBLE : View.GONE;
-        if (mapCloseBtn != null) {
-            mapCloseBtn.setVisibility(vis);
-            if (show) mapCloseBtn.bringToFront();
-        }
-        if (mapFullBtn != null) {
-            mapFullBtn.setVisibility(vis);
-            if (show) mapFullBtn.bringToFront();
-        }
-        if (mapSavePlaceBtn != null) {
-            boolean showSave = show && pendingGeoSaveKey != null;
-            mapSavePlaceBtn.setVisibility(showSave ? View.VISIBLE : View.GONE);
-            if (showSave) mapSavePlaceBtn.bringToFront();
-        }
-    }
-
-    private void toggleMapFullscreen() {
-        if (!mapOpen || mapHost == null) return;
-        mapFullscreen = !mapFullscreen;
-        if (mapFullBtn != null) mapFullBtn.setText(mapFullscreen ? "\u2199" : "\u2197");
-        if (mapFullscreen) mapHost.bringToFront();
-        showMapControlsTemporarily();
-        mapHost.invalidateOutline();
-        syncMapOverlay();
-        mapHost.requestLayout();
-        if (mapCloseBtn != null) mapCloseBtn.bringToFront();
-        if (mapFullBtn != null) mapFullBtn.bringToFront();
-        if (mapSavePlaceBtn != null && pendingGeoSaveKey != null) mapSavePlaceBtn.bringToFront();
-        uiHandler.postDelayed(() -> {
-            if (mapWeb == null || !mapOpen) return;
-            applyMapCardCss();
-            // Force Chromium/Maps to recompute its canvas for the new WebView size so
-            // fullscreen never shows a stale, blank or half-sized map surface.
-            mapWeb.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
-        }, 180);
-        uiHandler.postDelayed(() -> {
-            if (mapWeb == null || !mapOpen) return;
-            mapWeb.evaluateJavascript("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();", null);
-        }, 600);
-    }
-
-    private void syncMapOverlay() {
-        if (!mapOpen || mapHost == null) return;
-        if (view.isOverlayOpen()) {
-            if (mapHost.getVisibility() != View.GONE) {
-                mapHost.setVisibility(View.GONE);
-                if (mapWeb != null) mapWeb.onPause();
-            }
-            return;
-        }
-        if (mapFullscreen) {
-            if (mapHost.getVisibility() != View.VISIBLE) {
-                mapHost.setVisibility(View.VISIBLE);
-                if (mapWeb != null) mapWeb.onResume();
-            }
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mapHost.getLayoutParams();
-            int w = root.getWidth(), h = root.getHeight();
-            if (w > 20 && h > 20 && (lp.leftMargin != 0 || lp.topMargin != 0 || lp.width != w || lp.height != h)) {
-                lp.leftMargin = 0;
-                lp.topMargin = 0;
-                lp.width = w;
-                lp.height = h;
-                mapHost.setLayoutParams(lp);
-            }
-            applyMapWebLayout(w, h, true, false);
-            return;
-        }
-        RectF r = view.mapCardBounds();
-        if (r.width() < 20 || r.height() < 20) return;
-        if (mapHost.getVisibility() != View.VISIBLE) {
-            mapHost.setVisibility(View.VISIBLE);
-            if (mapWeb != null) mapWeb.onResume();
-        }
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mapHost.getLayoutParams();
-        int l = Math.round(r.left), t = Math.round(r.top), w = Math.round(r.width()), h = Math.round(r.height());
-        if (lp.leftMargin != l || lp.topMargin != t || lp.width != w || lp.height != h) {
-            lp.leftMargin = l;
-            lp.topMargin = t;
-            lp.width = w;
-            lp.height = h;
-            mapHost.setLayoutParams(lp);
-        }
-        String url = mapWeb == null ? null : mapWeb.getUrl();
-        boolean routeCard = url != null && url.contains("/maps/dir/");
-        applyMapWebLayout(w, h, false, routeCard);
-    }
-
-    private void closeInCardMap() {
-        pendingGeoSaveKey = null;
-        pendingGeoSaveLabel = null;
-        mapOpen = false;
-        mapFullscreen = false;
-        mapCloseBtn = null;
-        mapFullBtn = null;
-        uiHandler.removeCallbacks(hideMapControls);
-        uiHandler.removeCallbacks(navVoiceTick);
-        uiHandler.removeCallbacks(driveAlertTick);
-        if (navVoice != null) navVoice.stop();
-        mapNavBox = null;
-        mapNavMain = null;
-        mapNavSub = null;
-        if (!videoOpen) uiHandler.removeCallbacks(videoBoundsSync);
-        if (mapWeb != null) {
-            try {
-                // Keep Chromium's disk cache so reopening the card does not re-buffer every tile.
-                mapWeb.loadUrl("about:blank");
-                mapWeb.stopLoading();
-                mapWeb.clearHistory();
-                mapWeb.onPause();
-                mapWeb.destroy();
-            } catch (Throwable ignored) {}
-            mapWeb = null;
-        }
-        if (mapHost != null) {
-            try { root.removeView(mapHost); } catch (Throwable ignored) {}
-            mapHost = null;
-        }
-        if (view != null) view.invalidate();
-    }
-
-    @Override public boolean isInCardMapOpen() { return mapOpen; }
-    @Override public boolean isRouteActive() { return mapOpen && trip != null && trip.hasFix(); }
+    @Override public boolean isInCardMapOpen() { return false; }
+    @Override public boolean isRouteActive() { return false; }
     @Override public float bearingDeg() { return trip == null ? -1f : trip.bearingDeg(); }
 
     @Override public void onOverlayVisibilityChanged() {
         syncVideoOverlay();
-        syncMapOverlay();
     }
 
     // ---- HomeView.Actions ----
@@ -1932,19 +1277,12 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public void goBack() {
-
-        if (mapFullscreen && mapOpen) { toggleMapFullscreen(); return; }
         if (videoOpen) {
             moveVideoToBgOverlay(false);
             if (videoCustomView != null) { exitCustomVideoView(); return; }
             if (videoFullscreen) { toggleVideoFullscreen(); return; }
             if (videoWeb != null && videoWeb.canGoBack()) { videoWeb.goBack(); return; }
             closeInCardVideo();
-            return;
-        }
-        if (mapOpen) {
-            if (mapWeb != null && mapWeb.canGoBack()) { mapWeb.goBack(); return; }
-            closeInCardMap();
             return;
         }
         if (view.closeDrawer()) return;
@@ -2005,158 +1343,15 @@ public final class MainActivity extends android.app.Activity implements HomeView
     }
 
     @Override public void beginPickGeo(final String prefKey, final String label) {
-        pendingGeoSaveKey = prefKey;
-        pendingGeoSaveLabel = label;
         String existing = Prefs.str(this, prefKey, "").trim();
-        openInCardMap(existing.isEmpty() ? null : existing);
-        if (mapSavePlaceBtn != null) mapSavePlaceBtn.setVisibility(View.VISIBLE);
-        toast("Move/search place, then tap Save " + label);
+        launchGoogleMapsApp(existing.isEmpty() ? null : existing);
     }
 
-    private void savePickedMapPlace() {
-        if (pendingGeoSaveKey == null) { toast("No place selected"); return; }
-        String url = (mapWeb != null && mapWeb.getUrl() != null) ? mapWeb.getUrl() : "";
-        String value = extractMapPlaceValue(url);
-        if (value.isEmpty()) { toast("Open a place/directions on map first"); return; }
-        Prefs.setStr(this, pendingGeoSaveKey, value);
-        toast((pendingGeoSaveLabel == null ? "Place" : pendingGeoSaveLabel) + " saved");
-        pendingGeoSaveKey = null; pendingGeoSaveLabel = null;
-        if (mapSavePlaceBtn != null) mapSavePlaceBtn.setVisibility(View.GONE);
-    }
-
-    private String extractMapPlaceValue(String url) {
-        if (url == null) return "";
-        try {
-            android.net.Uri u = android.net.Uri.parse(url);
-            String q = u.getQueryParameter("q");
-            if (q != null && !q.trim().isEmpty()) return q.trim();
-            String query = u.getQueryParameter("query");
-            if (query != null && !query.trim().isEmpty()) return query.trim();
-            String dest = u.getQueryParameter("destination");
-            if (dest != null && !dest.trim().isEmpty()) return dest.trim();
-            // /maps/place/<name>/...
-            String path = u.getPath();
-            if (path != null) {
-                int p = path.indexOf("/maps/place/");
-                if (p >= 0) {
-                    String rest = path.substring(p + "/maps/place/".length());
-                    int slash = rest.indexOf('/');
-                    String name = slash >= 0 ? rest.substring(0, slash) : rest;
-                    name = java.net.URLDecoder.decode(name, "UTF-8").replace('+', ' ').trim();
-                    if (!name.isEmpty() && !name.startsWith("@")) return name;
-                }
-                // /maps/dir/.../.../<dest>
-                int d = path.indexOf("/maps/dir/");
-                if (d >= 0) {
-                    String rest = path.substring(d + "/maps/dir/".length());
-                    String[] parts = rest.split("/");
-                    for (int i = parts.length - 1; i >= 0; i--) {
-                        String part = java.net.URLDecoder.decode(parts[i], "UTF-8").replace('+',' ').trim();
-                        if (part.isEmpty() || part.startsWith("@") || part.startsWith("data=")) continue;
-                        // skip origin when it's coords-like and destination exists
-                        return part;
-                    }
-                }
-                // /@lat,lon
-                int at = path.indexOf("/@");
-                if (at >= 0) {
-                    String rest = path.substring(at + 2);
-                    String[] parts = rest.split(",");
-                    if (parts.length >= 2) return parts[0] + "," + parts[1];
-                }
-            }
-        } catch (Throwable ignored) {}
-        return "";
-    }
 
     @Override public void openOdoEditor() {
         startActivity(new Intent(this, OdoEditorActivity.class));
     }
 
-    private void editOneFloat(String title, float current, boolean allowZero, final FloatConsumer apply) {
-        final android.widget.EditText et = new android.widget.EditText(this);
-        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        et.setText(String.format(java.util.Locale.US, "%.1f", current));
-        et.setSelection(et.getText().length());
-        new android.app.AlertDialog.Builder(this).setTitle(title).setView(pad(et))
-                .setPositiveButton("Save", (d, w) -> {
-                    try {
-                        float v = Float.parseFloat(et.getText().toString().trim());
-                        if (!allowZero && v < 0) v = 0;
-                        apply.accept(v);
-                        if (view != null) view.invalidate();
-                        toast("Saved");
-                    } catch (Exception ignored) { toast("Invalid value"); }
-                    openOdoEditor();
-                })
-                .setNegativeButton("Cancel", (d,w) -> openOdoEditor())
-                .show();
-    }
-
-    private void editOnePrefFloat(String title, final String key, float def) {
-        final android.widget.EditText et = new android.widget.EditText(this);
-        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        float cur = Prefs.flt(this, key, def);
-        if (cur > 0 || def == 0f) et.setText(cur > 0 ? String.format(java.util.Locale.US, "%.1f", cur) : "");
-        et.setSelection(et.getText().length());
-        new android.app.AlertDialog.Builder(this).setTitle(title).setView(pad(et))
-                .setPositiveButton("Save", (d, w) -> {
-                    try {
-                        String s = et.getText().toString().trim();
-                        float v = s.isEmpty() ? 0f : Float.parseFloat(s);
-                        Prefs.setFlt(this, key, Math.max(0f, v));
-                        if (view != null) view.invalidate();
-                        toast("Saved");
-                    } catch (Exception ignored) { toast("Invalid value"); }
-                    openOdoEditor();
-                })
-                .setNegativeButton("Cancel", (d,w) -> openOdoEditor())
-                .show();
-    }
-
-    private android.view.View pad(android.widget.EditText et) {
-        android.widget.FrameLayout f = new android.widget.FrameLayout(this);
-        int p = (int) dp(16);
-        f.setPadding(p, p/2, p, 0);
-        f.addView(et);
-        return f;
-    }
-    private void toast(String s) { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show(); }
-    private String fmtPrefLabel(String key, String fallback) {
-        float v = Prefs.flt(this, key, 0f);
-        return v > 0 ? String.format(java.util.Locale.US, "%.1f", v) : fallback;
-    }
-
-    private interface FloatConsumer { void accept(float v); }
-    private android.widget.EditText addNumField(android.widget.LinearLayout box, String label, String value) {
-        android.widget.TextView tv = new android.widget.TextView(this);
-        tv.setText(label);
-        tv.setTextSize(12);
-        tv.setPadding(0, (int) dp(6), 0, (int) dp(2));
-        box.addView(tv);
-        android.widget.EditText et = new android.widget.EditText(this);
-        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        et.setText(value == null ? "" : value);
-        box.addView(et);
-        return et;
-    }
-    private String fmtPrefFloat(String key) {
-        float v = Prefs.flt(this, key, 0f);
-        return v > 0 ? String.format(java.util.Locale.US, "%.1f", v) : "";
-    }
-    private void saveFloatPref(String key, android.widget.EditText et) {
-        try {
-            String s = et.getText().toString().trim();
-            if (s.isEmpty()) { Prefs.setFlt(this, key, 0f); return; }
-            Prefs.setFlt(this, key, Math.max(0f, Float.parseFloat(s)));
-        } catch (Exception ignored) {}
-    }
-    private void applyFloat(android.widget.EditText et, FloatConsumer c) {
-        try {
-            String s = et.getText().toString().trim();
-            if (!s.isEmpty()) c.accept(Float.parseFloat(s));
-        } catch (Exception ignored) {}
-    }
 
     private boolean isDefaultHome() {
         if (android.os.Build.VERSION.SDK_INT >= 29) {

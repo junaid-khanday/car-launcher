@@ -159,13 +159,13 @@ public final class SetupActivity extends Activity {
                 row("Home address", shortGeo(Prefs.HOME_GEO), () -> promptGeo(Prefs.HOME_GEO, "Home address"));
                 row("Work address", shortGeo(Prefs.WORK_GEO), () -> promptGeo(Prefs.WORK_GEO, "Work address"));
                 row("Android Auto", autoLabel(), this::chooseAuto);
-                row("Track trip in background", onOff(Prefs.bool(this, Prefs.DRIVE_SERVICE, false)), () -> {
-                    boolean v = !Prefs.bool(this, Prefs.DRIVE_SERVICE, false);
+                row("Track trip in background", onOff(Prefs.bool(this, Prefs.DRIVE_SERVICE, true)), () -> {
+                    boolean v = !Prefs.bool(this, Prefs.DRIVE_SERVICE, true);
                     Prefs.setBool(this, Prefs.DRIVE_SERVICE, v);
                     DriveService.sync(this);
                 });
-                row("Open at every start", onOff(Prefs.bool(this, Prefs.OPEN_AT_START, false)), () -> {
-                    boolean v = !Prefs.bool(this, Prefs.OPEN_AT_START, false);
+                row("Open at every start", onOff(Prefs.bool(this, Prefs.OPEN_AT_START, true)), () -> {
+                    boolean v = !Prefs.bool(this, Prefs.OPEN_AT_START, true);
                     Prefs.setBool(this, Prefs.OPEN_AT_START, v);
                     if (v && !Settings.canDrawOverlays(this)) {
                         try { startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

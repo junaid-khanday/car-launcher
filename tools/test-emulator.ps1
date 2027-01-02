@@ -3,7 +3,7 @@ param(
     [switch]$Offline,
     [switch]$NoHome,
     [string]$Avd = 'CarT5_1280x720',
-    [string]$Screenshot = 'emulator-screenshot.png'
+    [string]$Screenshot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,16 +69,18 @@ if (-not $NoHome) {
 & $adb shell am start -n com.carlauncher/.MainActivity
 Start-Sleep -Seconds 3
 
-# Dismiss the first-run guided setup so the screenshot shows the home screen
+# Dismiss the first-run guided setup so the launcher shows the home screen
 $focus = (& $adb shell dumpsys window | Select-String 'mCurrentFocus') -join ''
 if ($focus -match 'SetupActivity') {
     & $adb shell input tap 100 60 | Out-Null
     Start-Sleep -Milliseconds 800
 }
 
-$shot = Join-Path $PSScriptRoot $Screenshot
-& $adb shell screencap -p /sdcard/car-launcher-shot.png | Out-Null
-& $adb pull /sdcard/car-launcher-shot.png $shot | Out-Null
-Write-Host "Screenshot saved to $shot" -ForegroundColor Green
+if ($Screenshot) {
+    $shot = Join-Path $PSScriptRoot $Screenshot
+    & $adb shell screencap -p /sdcard/car-launcher-shot.png | Out-Null
+    & $adb pull /sdcard/car-launcher-shot.png $shot | Out-Null
+    Write-Host "Screenshot saved to $shot" -ForegroundColor Green
+}
 Write-Host "Screen: $((& $adb shell wm size) -join ' ')" -ForegroundColor DarkGray
 Write-Host 'Tips: rotate with [Ctrl+F11/F12] in the emulator, open Settings with: .\tools\install.ps1 -Check' -ForegroundColor DarkGray

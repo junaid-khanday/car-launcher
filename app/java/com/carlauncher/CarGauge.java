@@ -46,6 +46,7 @@ final class CarGauge {
     private final RectF statsNavNextRect = new RectF();
     private final RectF tripStatRect = new RectF();
     private final RectF fuelStatRect = new RectF();
+    private final RectF tmpRect = new RectF();
     private int statsPage;
     private long introStart;
     private float shownSpeedKmh;
@@ -370,9 +371,9 @@ final class CarGauge {
                     for (int k = 0; k < 5; k++) {
                         cv.save();
                         cv.rotate((float) Math.toDegrees(wheelPhase + k * Math.PI * 2.0 / 5.0), x, y);
-                        cv.drawRoundRect(new RectF(x - 2.6f * wheelScale, y - 15.5f * wheelScale,
-                                x + 2.6f * wheelScale, y - 2f * wheelScale),
-                                1.5f * wheelScale, 1.5f * wheelScale, paint);
+                        tmpRect.set(x - 2.6f * wheelScale, y - 15.5f * wheelScale,
+                                x + 2.6f * wheelScale, y - 2f * wheelScale);
+                        cv.drawRoundRect(tmpRect, 1.5f * wheelScale, 1.5f * wheelScale, paint);
                         cv.restore();
                     }
                     paint.setColor(0xFF7B8187);
@@ -482,16 +483,16 @@ final class CarGauge {
         float barH = dp(6);
         float barLeft = fuelCx - barW / 2f;
         float barTop = row2Top + row2H * 0.78f;
-        RectF barBg = new RectF(barLeft, barTop, barLeft + barW, barTop + barH);
+        tmpRect.set(barLeft, barTop, barLeft + barW, barTop + barH);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(night ? 0xFF3A3A3C : 0xFFD1D1D6);
-        cv.drawRoundRect(barBg, barH / 2f, barH / 2f, paint);
+        cv.drawRoundRect(tmpRect, barH / 2f, barH / 2f, paint);
         float fuelFrac = (tank > 0f && fuel > 0f) ? Math.max(0f, Math.min(1f, fuel / tank)) : 0f;
         if (fuelFrac > 0f) {
-            RectF barFill = new RectF(barLeft, barTop,
+            tmpRect.set(barLeft, barTop,
                     barLeft + Math.max(barH, barW * fuelFrac), barTop + barH);
             paint.setColor(fuelFrac <= 0.15f ? warn : accent);
-            cv.drawRoundRect(barFill, barH / 2f, barH / 2f, paint);
+            cv.drawRoundRect(tmpRect, barH / 2f, barH / 2f, paint);
         }
 
         // Top band drawn last: car name can never be hidden under the speedometer
@@ -669,13 +670,13 @@ final class CarGauge {
         cv.drawLine(sx - gap + icon * 0.2f, y - icon * 0.8f, sx - gap + icon * 0.2f, y + icon * 0.8f, stroke);
 
         stroke.setColor((a << 24) | (0xFF0A84FF));
-        RectF door = new RectF(sx - icon * 0.7f, y - icon * 0.8f, sx + icon * 0.7f, y + icon * 0.8f);
-        cv.drawRoundRect(door, dp(2), dp(2), stroke);
+        tmpRect.set(sx - icon * 0.7f, y - icon * 0.8f, sx + icon * 0.7f, y + icon * 0.8f);
+        cv.drawRoundRect(tmpRect, dp(2), dp(2), stroke);
         cv.drawLine(sx + icon * 0.1f, y, sx + icon * 0.45f, y, stroke);
 
         stroke.setColor((a << 24) | (warn & 0x00FFFFFF));
-        RectF fuel = new RectF(sx + gap - icon * 0.55f, y - icon * 0.75f, sx + gap + icon * 0.25f, y + icon * 0.8f);
-        cv.drawRoundRect(fuel, dp(1.5f), dp(1.5f), stroke);
+        tmpRect.set(sx + gap - icon * 0.55f, y - icon * 0.75f, sx + gap + icon * 0.25f, y + icon * 0.8f);
+        cv.drawRoundRect(tmpRect, dp(1.5f), dp(1.5f), stroke);
         cv.drawLine(sx + gap + icon * 0.25f, y - icon * 0.35f, sx + gap + icon * 0.65f, y - icon * 0.05f, stroke);
         cv.drawLine(sx + gap + icon * 0.65f, y - icon * 0.05f, sx + gap + icon * 0.65f, y + icon * 0.55f, stroke);
 

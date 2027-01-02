@@ -78,14 +78,9 @@ final class HomeView extends View {
             HIT_MUTE = 50, HIT_GEAR_VOICE = 51,
             HIT_ICON_BASE = 60, // 0..5 -> 60..65
             HIT_DRAWER_CAR = 80, HIT_DRAWER_ENGINE = 81, HIT_DRAWER_SETTINGS = 82,
-            HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85,
-            HIT_CAR_CLOSE = 90, HIT_CAR_SHAPE_BASE = 91, HIT_CAR_COLOR_BASE = 100, HIT_CAR_PHOTO = 120,
-            HIT_CAR_PRESET_BASE = 130;
+            HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85;
 
     private static final int QUICK_COUNT = 6; // Videos, Music, Radio, Bluetooth, Light/Dark, All apps
-    private static final String[] SHAPE_KEYS = {"hatch", "suv", "sedan", "coupe"};
-    private static final String[] SHAPE_LABELS = {"Hatchback", "SUV", "Sedan", "Coupe"};
-    private static final String[] COLOR_LABELS = {"White", "Silver", "Grey", "Black", "Red", "Blue", "Green", "Orange"};
 
     private final Context c;
     private final Actions actions;
@@ -94,7 +89,6 @@ final class HomeView extends View {
     final VehicleBridge vehicle;
     private final WeatherClient weather;
     private final CarGauge gauge;
-    private final CarArt pickerArt;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -127,19 +121,13 @@ final class HomeView extends View {
     private final RectF iconsCardRect = new RectF();
     private final RectF[] iconRects = new RectF[QUICK_COUNT];
 
-    // Overlay rects (All Apps drawer & Your Car picker)
+    // Overlay rects (All Apps drawer)
     private final RectF[] drawerBtns = new RectF[5];
     private final List<RectF> drawerAppRects = new ArrayList<>();
-    private final RectF carCloseRect = new RectF();
-    private final RectF[] carShapeRects = new RectF[4];
-    private final RectF[] carColorRects = new RectF[8];
-    private final RectF[] carPresetRects = new RectF[4];
-    private final RectF carPhotoRect = new RectF();
 
     private Apps.Resolved[] tiles = new Apps.Resolved[Apps.SLOT_COUNT];
     private List<Apps.AppItem> drawerApps;
     private boolean drawerOpen;
-    private boolean carPickerOpen;
     private int drawerScroll;
     private int drawerCols = 5;
     private float drawerRowH;
@@ -228,7 +216,6 @@ final class HomeView extends View {
         this.media = media;
         this.trip = trip;
         this.gauge = new CarGauge(c);
-        this.pickerArt = new CarArt(c);
         this.vehicle = new VehicleBridge(c, new VehicleBridge.Listener() {
             @Override public void onVehicleState() { updateDayNight(); invalidate(); }
             @Override public void onSteeringKey(int keyCode) {
@@ -246,9 +233,6 @@ final class HomeView extends View {
         for (int i = 0; i < 3; i++) mediaBtnRects[i] = new RectF();
         for (int i = 0; i < QUICK_COUNT; i++) iconRects[i] = new RectF();
         for (int i = 0; i < 5; i++) drawerBtns[i] = new RectF();
-        for (int i = 0; i < 4; i++) carShapeRects[i] = new RectF();
-        for (int i = 0; i < 8; i++) carColorRects[i] = new RectF();
-        for (int i = 0; i < 4; i++) carPresetRects[i] = new RectF();
 
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeCap(Paint.Cap.ROUND);
@@ -316,12 +300,6 @@ final class HomeView extends View {
     void refreshVehicleConfig() { vehicle.register(); invalidate(); }
 
     boolean closeDrawer() {
-        if (carPickerOpen) {
-            carPickerOpen = false;
-            actions.onOverlayVisibilityChanged();
-            invalidate();
-            return true;
-        }
         if (!drawerOpen) return false;
         drawerOpen = false;
         drawerScroll = 0;
@@ -437,21 +415,21 @@ final class HomeView extends View {
         } else {
             // Wide 3-column layout matching 1-home.png / 2-driving.png / 3-light.png / 5-no-fuel-log.png
             float availW = w - pad * 2 - gap * 2;
-            float leftW = availW * 0.355f;
-            float midW  = availW * 0.350f;
-            float rightW = availW - leftW - midW;
+            float leftW   = availW * 0.2925f;
+            float centerW = availW * 0.415f;
+            float rightW  = availW - leftW - centerW;
 
             float x1 = pad;
             float x2 = x1 + leftW + gap;
-            float x3 = x2 + midW + gap;
+            float x3 = x2 + centerW + gap;
             float colH = h - pad * 2;
 
-            // Column 1: Gauge + Car/Speed + Clock + Stats
-            gaugeRect.set(x1, pad, x1 + leftW, pad + colH);
-            drawGauge(cv, card, divider, fg, sub, accent, litDot, unlitDot, warn);
+            // Column 1: Map/Work/Home + AQI/Weather + Utility rows
+            drawMiddleColumn(cv, x1, pad, leftW, colH, gap, card, pressBg, divider, fg, sub, accent, warn);
 
-            // Column 2: Map/Work/Home + AQI/Weather + Utility rows
-            drawMiddleColumn(cv, x2, pad, midW, colH, gap, card, pressBg, divider, fg, sub, accent, warn);
+            // Column 2 (Center): Gauge + Car/Speed + Clock + Stats
+            gaugeRect.set(x2, pad, x2 + centerW, pad + colH);
+            drawGauge(cv, card, divider, fg, sub, accent, litDot, unlitDot, warn);
 
             // Column 3: Media + Mute + 3x2 Quick Icons
             float mediaH = (colH - gap * 2) * 0.40f;
@@ -466,20 +444,16 @@ final class HomeView extends View {
             drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
         }
 
-        if (carPickerOpen) {
-            drawCarPickerOverlay(cv, w, h, bg, card, pressBg, divider, fg, sub, accent);
-        } else if (drawerOpen) {
+        if (drawerOpen) {
             drawDrawerOverlay(cv, w, h, bg, card, pressBg, divider, fg, sub, accent);
         }
     }
 
     private void drawGauge(Canvas cv, int card, int divider, int fg, int sub, int accent,
                            int litDot, int unlitDot, int warn) {
-        String shape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
-        int carColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFFF3B30);
         boolean mph = "mph".equals(Prefs.str(c, Prefs.UNITS, "kmh"));
         gauge.draw(cv, gaugeRect, trip.displaySpeedKmh(), Prefs.effectiveSpeedLimit(c),
-                mph, night, trip, shape, carColor, card, divider, fg, sub, accent, litDot, unlitDot, warn,
+                mph, night, trip, card, divider, fg, sub, accent, litDot, unlitDot, warn,
                 actions.isRouteActive(), actions.bearingDeg(), vehicle.state().gear, actions.isGearVoiceEnabled());
     }
 
@@ -872,7 +846,7 @@ final class HomeView extends View {
     private void notifyVideoBounds() {}
     RectF mediaCardBounds() { return new RectF(mediaCardRect); }
     RectF mapCardBounds() { return new RectF(mapCardRect); }
-    boolean isOverlayOpen() { return drawerOpen || carPickerOpen; }
+    boolean isOverlayOpen() { return drawerOpen; }
 
     private void drawMediaCard(Canvas cv, RectF r, int card, int pressBg, int fg, int sub, int accent) {
         drawRound(cv, r, dp(22), card);
@@ -1095,139 +1069,6 @@ final class HomeView extends View {
                     x + dp(56), y + drawerRowH * 0.57f, cellW - dp(66));
         }
         cv.restore();
-    }
-
-    // ---- Inline "Your car" picker matching 4-your-car.png ----
-    private void drawCarPickerOverlay(Canvas cv, int w, int h, int bg, int card, int pressBg,
-                                      int divider, int fg, int sub, int accent) {
-        cv.drawColor(bg);
-        float pad = dp(12);
-        RectF panel = new RectF(pad, pad, w - pad, h - pad);
-        drawRound(cv, panel, dp(18), card);
-
-        float headH = dp(68);
-        carCloseRect.set(panel.right - headH, panel.top, panel.right, panel.top + headH);
-        paint.setColor(divider);
-        paint.setStrokeWidth(dp(1));
-        cv.drawLine(panel.left, panel.top + headH, panel.right, panel.top + headH, paint);
-        cv.drawLine(carCloseRect.left, panel.top, carCloseRect.left, panel.top + headH, paint);
-
-        text.setTextAlign(Paint.Align.LEFT);
-        text.setTypeface(boldFace);
-        text.setTextSize(dp(30));
-        text.setColor(fg);
-        cv.drawText("Your car", panel.left + dp(24), panel.top + headH * 0.50f, text);
-        CarPresets.Preset preset = CarPresets.get(Prefs.str(c, Prefs.CAR_MODEL, "swift"));
-        text.setTypeface(medFace);
-        text.setTextSize(dp(12));
-        text.setColor(sub);
-        cv.drawText(CarPresets.displayName(c) + "  |  " + String.format(java.util.Locale.US, "%.1f km/l", Prefs.flt(c, Prefs.CAR_MILEAGE, preset.mileageKmpl))
-                + "  |  " + Prefs.integer(c, Prefs.CAR_MAX_SPEED, preset.maxSpeedKmh) + " km/h max", panel.left + dp(24), panel.top + headH * 0.82f, text);
-        drawCloseIcon(cv, carCloseRect.centerX(), carCloseRect.centerY(), dp(24), accent);
-
-        String curShape = Prefs.str(c, Prefs.CAR_SHAPE, "suv");
-        int curColor = Prefs.integer(c, Prefs.CAR_COLOR, night ? 0xFFBDC3C7 : 0xFFFF3B30);
-
-        float shapeTop = panel.top + headH;
-        float shapeH = (panel.height() - headH) * 0.44f;
-        float sw = panel.width() / 4f;
-        for (int i = 0; i < 4; i++) {
-            carShapeRects[i].set(panel.left + i * sw, shapeTop, panel.left + (i + 1) * sw, shapeTop + shapeH);
-            if (pressed == HIT_CAR_SHAPE_BASE + i) drawRound(cv, carShapeRects[i], dp(10), pressBg);
-            Bitmap b = pickerArt.get(SHAPE_KEYS[i], curColor, night);
-            float maxW = sw - dp(24), maxH = shapeH - dp(46);
-            float sc = Math.min(maxW / b.getWidth(), maxH / b.getHeight());
-            float dw = b.getWidth() * sc, dh = b.getHeight() * sc;
-            cv.drawBitmap(b, null, new RectF(carShapeRects[i].centerX() - dw / 2f,
-                    carShapeRects[i].top + dp(14) + (maxH - dh) / 2f,
-                    carShapeRects[i].centerX() + dw / 2f,
-                    carShapeRects[i].top + dp(14) + (maxH + dh) / 2f), paint);
-            text.setTextAlign(Paint.Align.CENTER);
-            text.setTypeface(boldFace);
-            text.setTextSize(dp(15));
-            text.setColor(fg);
-            cv.drawText(SHAPE_LABELS[i], carShapeRects[i].centerX(), carShapeRects[i].bottom - dp(18), text);
-            if (SHAPE_KEYS[i].equals(curShape)
-                    || (i == 0 && "hatchback".equals(curShape))) {
-                paint.setColor(accent);
-                cv.drawRect(carShapeRects[i].centerX() - dp(32), carShapeRects[i].bottom - dp(8),
-                        carShapeRects[i].centerX() + dp(32), carShapeRects[i].bottom - dp(4), paint);
-            }
-        }
-
-        float colorTop = shapeTop + shapeH;
-        float colorH = (panel.height() - headH) * 0.24f;
-        paint.setColor(divider);
-        cv.drawLine(panel.left, colorTop, panel.right, colorTop, paint);
-        float cw = panel.width() / 8f;
-        for (int i = 0; i < 8; i++) {
-            carColorRects[i].set(panel.left + i * cw, colorTop, panel.left + (i + 1) * cw, colorTop + colorH);
-            float cr = Math.min(dp(18), Math.min(cw, colorH) * 0.28f);
-            paint.setColor(CarArt.COLORS[i]);
-            cv.drawCircle(carColorRects[i].centerX(), colorTop + colorH * 0.42f, cr, paint);
-            text.setTextAlign(Paint.Align.CENTER);
-            text.setTypeface(medFace);
-            text.setTextSize(dp(11));
-            text.setColor(sub);
-            cv.drawText(COLOR_LABELS[i], carColorRects[i].centerX(), colorTop + colorH * 0.80f, text);
-            if (CarArt.COLORS[i] == curColor) {
-                paint.setColor(accent);
-                cv.drawRect(carColorRects[i].centerX() - dp(16), colorTop + colorH - dp(6),
-                        carColorRects[i].centerX() + dp(16), colorTop + colorH - dp(2), paint);
-            }
-        }
-
-        float presetTop = colorTop + colorH;
-        float presetH = (panel.height() - headH) * 0.14f;
-        paint.setColor(divider);
-        cv.drawLine(panel.left, presetTop, panel.right, presetTop, paint);
-        String[] presetIds = {"swift","baleno","brezza","custom"};
-        String[] presetLabels = {"Swift","Baleno","Brezza","Custom"};
-        String curModel = Prefs.str(c, Prefs.CAR_MODEL, "swift");
-        float pw = panel.width() / 4f;
-        for (int i = 0; i < 4; i++) {
-            carPresetRects[i].set(panel.left + i * pw, presetTop, panel.left + (i + 1) * pw, presetTop + presetH);
-            boolean sel = presetIds[i].equals(curModel);
-            if (pressed == HIT_CAR_PRESET_BASE + i) drawRound(cv, carPresetRects[i], dp(8), pressBg);
-            text.setTextAlign(Paint.Align.CENTER);
-            text.setTypeface(boldFace);
-            text.setTextSize(dp(14));
-            text.setColor(sel ? accent : fg);
-            cv.drawText(presetLabels[i], carPresetRects[i].centerX(), presetTop + presetH * 0.45f, text);
-            CarPresets.Preset pp = CarPresets.get(presetIds[i]);
-            text.setTypeface(medFace);
-            text.setTextSize(dp(10));
-            text.setColor(sub);
-            String spec = pp.mileageKmpl > 0 ? String.format(java.util.Locale.US, "%.1f km/l | %d km/h", pp.mileageKmpl, pp.maxSpeedKmh) : "set your own";
-            cv.drawText(spec, carPresetRects[i].centerX(), presetTop + presetH * 0.75f, text);
-            if (sel) {
-                paint.setColor(accent);
-                cv.drawRect(carPresetRects[i].centerX() - dp(24), presetTop + presetH - dp(4),
-                        carPresetRects[i].centerX() + dp(24), presetTop + presetH - dp(2), paint);
-            }
-        }
-
-        float photoTop = presetTop + presetH;
-        carPhotoRect.set(panel.left, photoTop, panel.right, panel.bottom);
-        paint.setColor(divider);
-        cv.drawLine(panel.left, photoTop, panel.right, photoTop, paint);
-        if (pressed == HIT_CAR_PHOTO) drawRoundBottom(cv, carPhotoRect, dp(18), pressBg);
-        text.setTextAlign(Paint.Align.LEFT);
-        text.setTypeface(boldFace);
-        text.setTextSize(dp(20));
-        text.setColor(fg);
-        cv.drawText("Use your own picture", panel.left + dp(24), photoTop + carPhotoRect.height() * 0.44f, text);
-        text.setTypeface(medFace);
-        text.setTextSize(dp(13));
-        text.setColor(sub);
-        cv.drawText("Opens Settings to pick a photo (plain background removed)", panel.left + dp(24),
-                photoTop + carPhotoRect.height() * 0.72f, text);
-        // Plus icon
-        stroke.setColor(accent);
-        stroke.setStrokeWidth(dp(2.5f));
-        float px = panel.right - dp(44), py = carPhotoRect.centerY(), ps = dp(12);
-        cv.drawLine(px - ps, py, px + ps, py, stroke);
-        cv.drawLine(px, py - ps, px, py + ps, stroke);
     }
 
     // ---- Crisp custom vector icons drawn with Canvas ----
@@ -1528,14 +1369,6 @@ final class HomeView extends View {
         cv.drawRoundRect(new RectF(cx + g, cy + g, cx + g + b, cy + g + b), dp(2), dp(2), stroke);
     }
 
-    private void drawCloseIcon(Canvas cv, float cx, float cy, float sz, int color) {
-        stroke.setColor(color);
-        stroke.setStrokeWidth(Math.max(dp(2.5f), sz * 0.10f));
-        float r = sz * 0.4f;
-        cv.drawLine(cx - r, cy - r, cx + r, cy + r, stroke);
-        cv.drawLine(cx + r, cy - r, cx - r, cy + r, stroke);
-    }
-
     private void drawRound(Canvas cv, RectF r, float rad, int fill) {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(fill);
@@ -1546,14 +1379,6 @@ final class HomeView extends View {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(fill);
         float[] radii = {rad, rad, rad, rad, 0, 0, 0, 0};
-        path.reset(); path.addRoundRect(r, radii, Path.Direction.CW);
-        cv.drawPath(path, paint);
-    }
-
-    private void drawRoundBottom(Canvas cv, RectF r, float rad, int fill) {
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(fill);
-        float[] radii = {0, 0, 0, 0, rad, rad, rad, rad};
         path.reset(); path.addRoundRect(r, radii, Path.Direction.CW);
         cv.drawPath(path, paint);
     }
@@ -1619,14 +1444,6 @@ final class HomeView extends View {
 
     // ---- Touch handling ----
     private int hitTest(float x, float y) {
-        if (carPickerOpen) {
-            if (carCloseRect.contains(x, y)) return HIT_CAR_CLOSE;
-            for (int i = 0; i < 4; i++) if (carShapeRects[i].contains(x, y)) return HIT_CAR_SHAPE_BASE + i;
-            for (int i = 0; i < 8; i++) if (carColorRects[i].contains(x, y)) return HIT_CAR_COLOR_BASE + i;
-            for (int i = 0; i < 4; i++) if (carPresetRects[i].contains(x, y)) return HIT_CAR_PRESET_BASE + i;
-            if (carPhotoRect.contains(x, y)) return HIT_CAR_PHOTO;
-            return -1;
-        }
         if (drawerOpen) {
             for (int i = 0; i < 5; i++) if (drawerBtns[i].contains(x, y)) return HIT_DRAWER_CAR + i;
             for (RectF r : drawerAppRects) if (r.contains(x, y)) return HIT_DRAWER_APP;
@@ -1667,7 +1484,7 @@ final class HomeView extends View {
                 invalidate();
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (drawerOpen && !carPickerOpen && Math.abs(y - downY) > dp(10)) {
+                if (drawerOpen && Math.abs(y - downY) > dp(10)) {
                     int delta = (int) ((downY - y) / (drawerRowH + dp(8)));
                     if (delta != 0) {
                         int maxScroll = drawerApps == null ? 0
@@ -1693,7 +1510,7 @@ final class HomeView extends View {
                 pressed = -1;
                 longPressTarget = -1;
                 if (ok) activate(target, x, y);
-                else if (drawerOpen && !carPickerOpen && !scrolling && target == -1
+                else if (drawerOpen && !scrolling && target == -1
                         && ev.getActionMasked() == MotionEvent.ACTION_UP) {
                     closeDrawer();
                 }
@@ -1704,26 +1521,6 @@ final class HomeView extends View {
     }
 
     private void activate(int t, float x, float y) {
-        if (t >= HIT_CAR_SHAPE_BASE && t < HIT_CAR_SHAPE_BASE + 4) {
-            Prefs.setStr(c, Prefs.CAR_SHAPE, SHAPE_KEYS[t - HIT_CAR_SHAPE_BASE]);
-            return;
-        }
-        if (t >= HIT_CAR_COLOR_BASE && t < HIT_CAR_COLOR_BASE + 8) {
-            Prefs.setInt(c, Prefs.CAR_COLOR, CarArt.COLORS[t - HIT_CAR_COLOR_BASE]);
-            return;
-        }
-        if (t >= HIT_CAR_PRESET_BASE && t < HIT_CAR_PRESET_BASE + 4) {
-            String[] ids = {"swift","baleno","brezza","custom"};
-            int idx = t - HIT_CAR_PRESET_BASE;
-            if (idx >= 0 && idx < ids.length) {
-                CarPresets.apply(c, CarPresets.get(ids[idx]));
-                invalidate();
-                carPickerOpen = false;
-                actions.onOverlayVisibilityChanged();
-                actions.openOdoEditor(); // after choosing car, set values one by one
-            }
-            return;
-        }
         switch (t) {
             case HIT_GAUGE:
                 if (gauge.inIntro()) { gauge.skipIntro(); break; }
@@ -1750,7 +1547,6 @@ final class HomeView extends View {
                     Toast.makeText(c, actions.isGearVoiceEnabled() ? "Gear voice on" : "Gear voice off", Toast.LENGTH_SHORT).show();
                     break;
                 }
-                carPickerOpen = true; actions.onOverlayVisibilityChanged();
                 break;
             case HIT_MAP:
                 actions.openFullMap(null);
@@ -1807,14 +1603,12 @@ final class HomeView extends View {
                 break;
             case HIT_ICON_BASE + 4: toggleTheme(); break;
             case HIT_ICON_BASE + 5: drawerOpen = true; actions.onOverlayVisibilityChanged(); break;
-            case HIT_DRAWER_CAR:    drawerOpen = false; carPickerOpen = true; actions.onOverlayVisibilityChanged(); break;
+            case HIT_DRAWER_CAR:    closeDrawer(); actions.openSettingsSection("Vehicle"); break;
             case HIT_DRAWER_ENGINE: closeDrawer(); actions.openEngine(); break;
             case HIT_DRAWER_SETTINGS: closeDrawer(); actions.openSettings(); break;
             case HIT_DRAWER_HOME:   closeDrawer(); actions.stockHome(); break;
             case HIT_DRAWER_CLOSE:  closeDrawer(); break;
             case HIT_DRAWER_APP:    launchDrawerApp(x, y); break;
-            case HIT_CAR_CLOSE:     carPickerOpen = false; actions.onOverlayVisibilityChanged(); break;
-            case HIT_CAR_PHOTO:     carPickerOpen = false; actions.onOverlayVisibilityChanged(); actions.openSettings(); break;
         }
     }
 
@@ -2233,7 +2027,6 @@ final class HomeView extends View {
 
     private void showQuickMenu() {
         PopupMenu menu = new PopupMenu(c, this);
-        menu.getMenu().add("Your car (shape & colour)");
         menu.getMenu().add("Engine data (OBD-II)");
         menu.getMenu().add("Switch to " + (night ? "Light" : "Dark") + " mode");
         menu.getMenu().add("Reset trip computer");
@@ -2241,8 +2034,7 @@ final class HomeView extends View {
         menu.getMenu().add("Stock home");
         menu.setOnMenuItemClickListener(item -> {
             String s = item.getTitle().toString();
-            if (s.startsWith("Your car")) { carPickerOpen = true; actions.onOverlayVisibilityChanged(); invalidate(); }
-            else if (s.startsWith("Engine")) actions.openEngine();
+            if (s.startsWith("Engine")) actions.openEngine();
             else if (s.startsWith("Switch")) toggleTheme();
             else if (s.startsWith("Reset")) { trip.reset(); invalidate(); }
             else if (s.startsWith("Stock")) actions.stockHome();

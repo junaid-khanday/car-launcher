@@ -32,9 +32,8 @@ import java.util.List;
 
 /** Settings screen styled identically to the launcher's warm Dark/Light rounded card dashboard. */
 public final class SettingsActivity extends Activity {
-    private static final int REQ_BUTTON = 100, REQ_CAR_PHOTO = 200,
+    private static final int REQ_BUTTON = 100,
             REQ_VOICE_RECORD = 201, REQ_VOICE_FILE = 203, REQ_AUTO_PICK = 202;
-    private static final String[] COLOR_NAMES = {"White", "Silver", "Grey", "Black", "Red", "Blue", "Green", "Orange"};
     private static final int TEXT = InputType.TYPE_CLASS_TEXT;
     private static final int NUMBER = InputType.TYPE_CLASS_NUMBER;
     private static final int DECIMAL = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
@@ -191,9 +190,7 @@ public final class SettingsActivity extends Activity {
             Prefs.setBool(this, Prefs.MEDIA_ART, !Prefs.bool(this, Prefs.MEDIA_ART, true));
             rebuild();
         });
-        row("Car model / preset", "Applies car name, shape, mileage, max speed (Swift specs etc.)", carPresetLabel(), v -> chooseCarPreset());
-        row("Car shape", null, niceShape(), v -> chooseShape());
-        row("Car colour", null, colourName(), v -> chooseColour());
+        row("Car model / preset", "Applies car name, mileage, max speed (Swift specs etc.)", carPresetLabel(), v -> chooseCarPreset());
         row("Mileage (km/l)", "Used on cluster display (real spec value)", mileageLabel(), v -> editMileage());
         row("Max speed (km/h)", "Used for dial/gear reference", maxSpeedLabel(), v -> editMaxSpeed());
         row("Tank capacity (L)", "For real range calculation", tankLabel(), v -> editTank());
@@ -203,7 +200,6 @@ public final class SettingsActivity extends Activity {
         row("Trip B (km)", "Manual Trip B value", tripBLabel(), v -> editTripB());
         row("Manual avg speed (km/h)", "0 = auto calculate from GPS", avgLabel(), v -> editAvg());
         row("Next refuel at ODO (km)", "0 = unset; shows km left to refuel", nextRefuelLabel(), v -> editNextRefuel());
-        row("Custom car photo", "Plain background removed automatically", "Choose / clear", v -> pickCarPhoto());
 
         // ---- Welcome sound ----
         section("Welcome sound");
@@ -255,7 +251,32 @@ public final class SettingsActivity extends Activity {
         });
         boolean autoLimit = Prefs.bool(this, Prefs.AUTO_SPEED_LIMIT, true);
         int roadLim = Prefs.integer(this, Prefs.ROAD_SPEED_LIMIT, 0);
-        row("Auto road speed limit", "Fetch speed limit from your current GPS road",
+        String roadName = Prefs.str(this, Prefs.ROAD_NAME, "").trim();
+        if (autoLimit && roadName.isEmpty()) {
+            try {
+                android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+                android.location.Location loc = null;
+                if (lm != null) {
+                    for (String pr : new String[]{"gps", "network", "passive"}) {
+                        try {
+                            android.location.Location l = lm.getLastKnownLocation(pr);
+                            if (l != null && (loc == null || l.getTime() > loc.getTime())) loc = l;
+                        } catch (SecurityException ignored) {}
+                    }
+                }
+                if (loc != null) {
+                    WeatherClient.refreshRoadSpeedLimit(this, loc.getLatitude(), loc.getLongitude(), true, lim -> {
+                        if (!isFinishing()) rebuild();
+                    });
+                }
+            } catch (Throwable ignored) {}
+        }
+        String roadSub = autoLimit
+                ? (!roadName.isEmpty()
+                    ? ("Road: " + roadName + (roadLim > 0 ? " · " + roadLim + " km/h" : ""))
+                    : "Detecting current road…")
+                : "Fetch road name & speed limit from your current GPS road";
+        row("Auto road speed limit", roadSub,
                 autoLimit ? (roadLim > 0 ? "On (" + roadLim + " km/h)" : "On (auto)") : "Off", v -> {
             Prefs.setBool(this, Prefs.AUTO_SPEED_LIMIT, !autoLimit);
             rebuild();
@@ -810,8 +831,7 @@ public final class SettingsActivity extends Activity {
                     data.getStringExtra("id") == null ? "" : data.getStringExtra("id"));
             rebuild();
         } else if (res == RESULT_OK && data != null && data.getData() != null) {
-            if (req == REQ_CAR_PHOTO) copyCarPhoto(data.getData());
-            else if (req == REQ_VOICE_RECORD || req == REQ_VOICE_FILE) copyWelcome(data.getData());
+            if (req == REQ_VOICE_RECORD || req == REQ_VOICE_FILE) copyWelcome(data.getData());
             else if (req == REQ_AUTO_PICK) {
                 Prefs.setStr(this, Prefs.AUTO_APP, "other:" + data.getStringExtra("id"));
                 rebuild();
@@ -954,53 +974,6 @@ public final class SettingsActivity extends Activity {
             Prefs.setStr(this, Prefs.MAPS_APP, which == 0 ? "" : apps.get(which - 1).id());
             rebuild();
         });
-    }
-
-    private void chooseShape() {
-        iosChoice("Car shape", CarArt.SHAPES, -1, which -> {
-            Prefs.setStr(this, Prefs.CAR_SHAPE, SetupActivity.shapeKey(CarArt.SHAPES[which]));
-            rebuild();
-        });
-    }
-
-    private void chooseColour() {
-        iosChoice("Car colour", COLOR_NAMES, -1, which -> {
-            Prefs.setInt(this, Prefs.CAR_COLOR, CarArt.COLORS[which]);
-            rebuild();
-        });
-    }
-
-    private void pickCarPhoto() {
-        iosDialog("Custom car photo", "Choose a photo with a plain background; the background is removed automatically.",
-                null, new String[]{"‹  BACK", "Clear photo", "Choose photo"}, new Runnable[]{
-                        () -> {},
-                        () -> {
-                            new File(getFilesDir(), "car.png").delete();
-                            Prefs.setStr(this, Prefs.CAR_SHAPE, "hatch");
-                            rebuild();
-                        },
-                        () -> {
-                            try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQ_CAR_PHOTO); }
-                            catch (Exception ignored) { Toast.makeText(this, "No photo picker", Toast.LENGTH_SHORT).show(); }
-                        }
-                }, false);
-    }
-
-    private void copyCarPhoto(Uri uri) {
-        try {
-            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeStream(getContentResolver().openInputStream(uri));
-            if (b == null) return;
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-            b.compress(android.graphics.Bitmap.CompressFormat.PNG, 85, bos);
-            FileOutputStream fos = new FileOutputStream(new File(getFilesDir(), "car.png"));
-            fos.write(bos.toByteArray());
-            fos.close();
-            b.recycle();
-            Prefs.setStr(this, Prefs.CAR_SHAPE, "custom");
-            rebuild();
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not load photo", Toast.LENGTH_SHORT).show();
-        }
     }
 
     private void chooseVoice() {
@@ -1282,19 +1255,6 @@ public final class SettingsActivity extends Activity {
             }
         }
         return null;
-    }
-
-    private String niceShape() {
-        String s = Prefs.str(this, Prefs.CAR_SHAPE, "hatch");
-        if ("hatch".equals(s)) return "Hatchback";
-        for (String n : CarArt.SHAPES) if (SetupActivity.shapeKey(n).equals(s)) return n;
-        return "Hatchback";
-    }
-
-    private String colourName() {
-        int cur = Prefs.integer(this, Prefs.CAR_COLOR, CarArt.COLORS[0]);
-        for (int i = 0; i < CarArt.COLORS.length; i++) if (CarArt.COLORS[i] == cur) return COLOR_NAMES[i];
-        return "Custom";
     }
 
     private String voiceLabel() {

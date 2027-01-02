@@ -40,8 +40,6 @@ final class CarPresets {
 
     static void apply(android.content.Context c, Preset p) {
         Prefs.setStr(c, Prefs.CAR_MODEL, p.id);
-        Prefs.setStr(c, Prefs.CAR_SHAPE, p.shape);
-        Prefs.setInt(c, Prefs.CAR_COLOR, p.color);
         if (p.mileageKmpl > 0) Prefs.setFlt(c, Prefs.CAR_MILEAGE, p.mileageKmpl);
         if (p.maxSpeedKmh > 0) Prefs.setInt(c, Prefs.CAR_MAX_SPEED, p.maxSpeedKmh);
         if (p.tankL > 0) Prefs.setFlt(c, Prefs.CAR_TANK_L, p.tankL);

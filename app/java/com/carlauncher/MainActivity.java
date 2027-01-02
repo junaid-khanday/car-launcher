@@ -394,9 +394,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 if (view != null) view.invalidate();
             });
         }
+        boolean gearVoice = Prefs.bool(this, Prefs.GEAR_VOICE, false);
         int limit = Prefs.effectiveSpeedLimit(this);
         long now = System.currentTimeMillis();
-        if (limit > 0 && speed > limit + 1f && speedTrend >= 0) {
+        if (gearVoice && limit > 0 && speed > limit + 1f && speedTrend >= 0) {
             if (now - lastOverspeedVoiceMs > 8000) {
                 ensureNavVoice();
                 if (navVoice != null) navVoice.announceQueued("Warning. Speed limit " + limit + " kilometers per hour. Slow down.");
@@ -420,7 +421,6 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 gear = 0;
             }
         }
-        boolean gearVoice = Prefs.bool(this, Prefs.GEAR_VOICE, false);
         if (!gearVoice) {
             // Keep gear tracking in sync but don't suppress future prompts while disabled.
             lastReverse = isReverse;

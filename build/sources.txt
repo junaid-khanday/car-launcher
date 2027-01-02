@@ -4,7 +4,6 @@ D:\car-launcher\app\java\com\carlauncher\Apps.java
 D:\car-launcher\app\java\com\carlauncher\AppUpdater.java
 D:\car-launcher\app\java\com\carlauncher\BootReceiver.java
 D:\car-launcher\app\java\com\carlauncher\BtCallMonitor.java
-D:\car-launcher\app\java\com\carlauncher\CarArt.java
 D:\car-launcher\app\java\com\carlauncher\CarGauge.java
 D:\car-launcher\app\java\com\carlauncher\CarPresets.java
 D:\car-launcher\app\java\com\carlauncher\DiagnosticsActivity.java

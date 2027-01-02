@@ -196,6 +196,10 @@ final class WeatherClient {
                 if (list != null && !list.isEmpty()) {
                     android.location.Address a = list.get(0);
                     String road = a.getThoroughfare() == null ? "" : a.getThoroughfare().trim();
+                    if (!road.isEmpty() && !road.toLowerCase(java.util.Locale.US).contains("unnamed")
+                            && !road.contains("+") && !road.matches("^[0-9\\s-]+$")) {
+                        Prefs.setStr(c, Prefs.ROAD_NAME, road.length() > 36 ? road.substring(0, 36).trim() : road);
+                    }
                     String[] candidates = {a.getSubLocality(), a.getLocality(), a.getSubAdminArea(), a.getAdminArea()};
                     for (String cand : candidates) {
                         if (cand == null) continue;
@@ -295,39 +299,94 @@ final class WeatherClient {
     private static long lastRoadReqMs = 0L;
     private static double lastRoadLat = 0.0, lastRoadLon = 0.0;
 
-    /** Fetches the road speed limit around (lat, lon) from OpenStreetMap Overpass (throttled to 45s / 250m). */
+    /** Fetches the road speed limit & road name around (lat, lon) (throttled to 45s / 250m). */
     static void refreshRoadSpeedLimit(final Context c, double lat, double lon, final RoadSpeedCallback cb) {
+        refreshRoadSpeedLimit(c, lat, lon, false, cb);
+    }
+
+    static void refreshRoadSpeedLimit(final Context c, double lat, double lon, boolean force, final RoadSpeedCallback cb) {
         if (!Prefs.internetAvailable(c) || !Prefs.bool(c, Prefs.AUTO_SPEED_LIMIT, true)) return;
         long now = System.currentTimeMillis();
         double dLat = Math.abs(lat - lastRoadLat) * 111000.0;
         double dLon = Math.abs(lon - lastRoadLon) * 85000.0;
-        if (now - lastRoadReqMs < 45000 && (dLat + dLon) < 250.0) return;
+        if (!force && now - lastRoadReqMs < 45000 && (dLat + dLon) < 250.0) return;
         lastRoadReqMs = now;
         lastRoadLat = lat;
         lastRoadLon = lon;
         final Handler ui = new Handler(Looper.getMainLooper());
         new Thread(() -> {
+            int limit = 0;
+            String roadName = "";
             try {
                 String q = "[out:json][timeout:4];way(around:45," + lat + "," + lon + ")[\"highway\"];out tags 6;";
                 String json = get("https://overpass-api.de/api/interpreter?data=" + java.net.URLEncoder.encode(q, "UTF-8"));
                 JSONObject root = new JSONObject(json);
                 org.json.JSONArray els = root.optJSONArray("elements");
-                if (els == null || els.length() == 0) return;
-                int limit = 0;
-                for (int k = 0; k < els.length(); k++) {
-                    JSONObject tags = els.getJSONObject(k).optJSONObject("tags");
-                    if (tags == null) continue;
-                    int parsed = parseMaxSpeed(tags.optString("maxspeed", ""));
-                    if (parsed > 0) { limit = parsed; break; }
-                    if (limit == 0) limit = defaultLimitForHighway(tags.optString("highway", ""));
-                }
-                if (limit > 0) {
-                    Prefs.setInt(c, Prefs.ROAD_SPEED_LIMIT, limit);
-                    final int finalLimit = limit;
-                    if (cb != null) ui.post(() -> cb.onRoadLimit(finalLimit));
+                if (els != null && els.length() > 0) {
+                    for (int k = 0; k < els.length(); k++) {
+                        JSONObject tags = els.getJSONObject(k).optJSONObject("tags");
+                        if (tags == null) continue;
+                        String n = tags.optString("name", "").trim();
+                        if (n.isEmpty()) n = tags.optString("ref", "").trim();
+                        if (roadName.isEmpty() && !n.isEmpty()) roadName = n;
+                        int parsed = parseMaxSpeed(tags.optString("maxspeed", ""));
+                        if (parsed > 0) {
+                            limit = parsed;
+                            if (!n.isEmpty()) roadName = n;
+                            break;
+                        }
+                        if (limit == 0) limit = defaultLimitForHighway(tags.optString("highway", ""));
+                    }
                 }
             } catch (Throwable ignored) {}
+
+            // Fallback to Android Geocoder / Nominatim zoom=17 when Overpass times out or has no name tag
+            if (roadName.isEmpty()) {
+                roadName = fetchRoadName(c, lat, lon);
+            }
+            if (!roadName.isEmpty()) {
+                if (roadName.length() > 36) roadName = roadName.substring(0, 36).trim();
+                Prefs.setStr(c, Prefs.ROAD_NAME, roadName);
+            }
+            if (limit > 0) {
+                Prefs.setInt(c, Prefs.ROAD_SPEED_LIMIT, limit);
+            }
+            if (cb != null && (limit > 0 || !roadName.isEmpty())) {
+                final int finalLimit = limit > 0 ? limit : Prefs.integer(c, Prefs.ROAD_SPEED_LIMIT, 0);
+                ui.post(() -> cb.onRoadLimit(finalLimit));
+            }
         }, "road-speed").start();
+    }
+
+    /** Reverse-geocodes just the street/road name (Geocoder first, OSM Nominatim zoom=17 fallback). */
+    private static String fetchRoadName(Context c, double lat, double lon) {
+        try {
+            if (android.location.Geocoder.isPresent()) {
+                android.location.Geocoder g = new android.location.Geocoder(c, java.util.Locale.ENGLISH);
+                java.util.List<android.location.Address> list = g.getFromLocation(lat, lon, 1);
+                if (list != null && !list.isEmpty()) {
+                    String th = list.get(0).getThoroughfare();
+                    if (th != null) {
+                        String s = th.trim();
+                        if (!s.isEmpty() && !s.toLowerCase(java.util.Locale.US).contains("unnamed")
+                                && !s.contains("+") && !s.matches("^[0-9\\s-]+$")) {
+                            return s;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            String url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=" + lat
+                    + "&lon=" + lon + "&zoom=17&addressdetails=1&accept-language=en";
+            JSONObject root = new JSONObject(get(url));
+            JSONObject addr = root.optJSONObject("address");
+            if (addr != null) {
+                String r = firstNonEmpty(addr, "road", "residential", "pedestrian", "path", "highway");
+                if (!r.isEmpty() && !r.toLowerCase(java.util.Locale.US).contains("unnamed")) return r;
+            }
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     private static int parseMaxSpeed(String s) {

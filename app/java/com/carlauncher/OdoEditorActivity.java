@@ -102,7 +102,7 @@ public final class OdoEditorActivity extends Activity {
 
         addSection("Car");
         addValueRow("Car name", CarPresets.displayName(this), "Set your car name/model", () -> editName());
-        addValueRow("Preset", preset.name, "Change preset from Your car picker", null);
+        addValueRow("Preset", preset.name, "Change preset in Settings", null);
 
         addSection("Odometer / Trip");
         addValueRow("Odometer (total km)", fmtKm(trip.odoKm()), "Set exact ODO from your car", () -> editOdo());

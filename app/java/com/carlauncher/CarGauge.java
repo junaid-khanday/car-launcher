@@ -24,7 +24,6 @@ final class CarGauge {
     private static final long INTRO_MS = 3200;
     private static final long WARNING_MS = 2600;
     private final Context c;
-    private final CarArt art;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -39,7 +38,6 @@ final class CarGauge {
     private final RectF redArc = new RectF();
     private final RectF progArc = new RectF();
     private final Path needle = new Path();
-    private final RectF carDst = new RectF();
     private final RectF gearBox = new RectF();
     private final RectF gearVoiceRect = new RectF();
     private final RectF statsNavPrevRect = new RectF();
@@ -51,12 +49,10 @@ final class CarGauge {
     private long introStart;
     private float shownSpeedKmh;
     private long lastDrawMs;
-    private float wheelPhase, roadPhase, bouncePhase, steerTilt, prevBearing = -1f;
     private float lastTrendSpeed = -1f, speedTrend, lastTrendMs;
 
     CarGauge(Context c) {
         this.c = c.getApplicationContext();
-        this.art = new CarArt(c);
         this.statsPage = Math.max(0, Math.min(3, Prefs.integer(this.c, "odo_stats_page", 0)));
     }
 
@@ -90,7 +86,7 @@ final class CarGauge {
     private float dp(float v) { return v * c.getResources().getDisplayMetrics().density; }
 
     boolean draw(Canvas cv, RectF r, float speedKmh, int limit, boolean mph,
-                 boolean night, TripTracker trip, String shape, int carColor,
+                 boolean night, TripTracker trip,
                  int card, int divider, int fg, int sub, int accent, int litDot, int unlitDot, int warn,
                  boolean routeActive, float bearingDeg, String mcuGear, boolean gearVoiceOn) {
 
@@ -155,39 +151,20 @@ final class CarGauge {
             lastTrendSpeed = speedKmh;
         }
 
-        // Road/wheel motion driven by the same GPS speed and bearing as the map card
-        if (driving) {
-            wheelPhase = (wheelPhase + Math.min(28f, speedKmh * 0.45f) * frameDt) % (2f * (float) Math.PI);
-            roadPhase = (roadPhase + Math.max(8f, speedKmh * 1.2f) * frameDt) % dp(28);
-            bouncePhase += frameDt * (5f + speedKmh * 0.18f);
-            if (bearingDeg >= 0f) {
-                float diff = prevBearing < 0f ? 0f : (((bearingDeg - prevBearing + 540f) % 360f) - 180f);
-                if (Math.abs(diff) < 60f) {
-                    float steerTarget = Math.max(-3f, Math.min(3f, diff * 0.12f));
-                    steerTilt += (steerTarget - steerTilt) * Math.min(1f, frameDt * 3f);
-                }
-                prevBearing = bearingDeg;
-            }
-        } else {
-            roadPhase = 0f;
-            bouncePhase = 0f;
-            steerTilt *= Math.max(0f, 1f - frameDt * 4f);
-        }
-
-        // Layout: leave a dedicated band between the speedometer and the gear indicator
-        // for the car silhouette/photo.
+        // Layout: full wide dial centered cleanly above the gear indicator and stats rows.
         float pad = dp(10);
-        float topH = dp(58);
-        float statsH = Math.max(dp(112), r.height() * 0.28f);
+        float topH = dp(52);
+        float statsH = Math.max(dp(120), r.height() * 0.25f);
         float statsTop = r.bottom - statsH;
-        float gearBandH = dp(44);
-        float carBandH = dp(100);
+        float gearBandH = dp(52);
         float midY = r.top + topH;
-        float midBottom = statsTop - gearBandH - carBandH;
+        float midBottom = statsTop - gearBandH;
         float cx = r.centerX();
-        float radius = Math.min((r.width() - pad * 2) * 0.46f, (midBottom - midY - dp(6)) / 2f);
+        float availDialH = midBottom - midY - dp(10);
+        float radius = Math.min((r.width() - pad * 2) * 0.485f, availDialH / 1.56f);
         if (radius < dp(52)) radius = dp(52);
-        float cy = midY + radius + dp(6);
+        float dialH = radius * 1.52f;
+        float cy = midY + (midBottom - midY - dialH) / 2f + radius;
 
         // Greeting + clock + prominent car name (drawn last so the dial never covers it)
         String greet = greeting();
@@ -242,11 +219,11 @@ final class CarGauge {
             cv.drawLine(cx + cos * outer, cy + sin * outer, cx + cos * innerTick, cy + sin * innerTick, stroke);
             if (major) {
                 text.setTypeface(boldFace);
-                text.setTextSize(dp(10));
+                text.setTextSize(dp(12));
                 text.setColor(fg);
                 text.setTextAlign(Paint.Align.CENTER);
-                float tx = cx + cos * (innerTick - dp(11));
-                float ty = cy + sin * (innerTick - dp(11)) + dp(4);
+                float tx = cx + cos * (innerTick - dp(13));
+                float ty = cy + sin * (innerTick - dp(13)) + dp(4);
                 cv.drawText(String.valueOf(v), tx, ty, text);
             }
         }
@@ -300,9 +277,9 @@ final class CarGauge {
         String speedStr = String.valueOf(Math.round(shownDial));
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(boldFace);
-        float speedFont = Math.min(dp(44), radius * 0.52f);
+        float speedFont = Math.min(dp(50), radius * 0.38f);
         text.setTextSize(speedFont);
-        float speedBaseY = cy + radius * 0.50f;
+        float speedBaseY = cy + Math.max(dp(52), radius * 0.32f);
         float speedW = text.measureText(speedStr);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(card);
@@ -311,77 +288,9 @@ final class CarGauge {
         text.setColor(overspeed ? warn : fg);
         cv.drawText(speedStr, cx, speedBaseY, text);
         text.setTypeface(medFace);
-        text.setTextSize(dp(10.5f));
+        text.setTextSize(dp(11.5f));
         text.setColor(sub);
-        cv.drawText(mph ? "mph" : "km/h", cx, cy + radius * 0.66f, text);
-
-        // Big car silhouette/photo between speedometer and gear indicator (name stays on top only)
-        float carBandTop = statsTop - gearBandH - carBandH;
-        android.graphics.Bitmap b = art.get(shape, carColor, night);
-        if (b != null) {
-            // Crop the empty canvas padding around the drawn car so it fills the band properly
-            android.graphics.Rect src = "custom".equals(shape)
-                    ? new android.graphics.Rect(0, 0, b.getWidth(), b.getHeight())
-                    : new android.graphics.Rect(24, 32, Math.min(336, b.getWidth()), Math.min(162, b.getHeight()));
-            float maxW = r.width() - pad * 3;
-            float maxH = carBandH - dp(10);
-            float scale = Math.min(maxW / src.width(), maxH / src.height());
-            float dw = src.width() * scale;
-            float dh = src.height() * scale;
-            float bounce = driving ? (float) Math.sin(bouncePhase) * dp(1.2f) : 0f;
-            float carY = carBandTop + (carBandH - dh) / 2f + bounce;
-            carDst.set(cx - dw / 2f, carY, cx + dw / 2f, carY + dh);
-
-            // Scrolling road under the car while driving (blue route line when map/nav is active)
-            if (driving && !"custom".equals(shape)) {
-                float roadY = carBandTop + carBandH - dp(9);
-                float roadL = carDst.left - dp(10), roadR = carDst.right + dp(10);
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(night ? 0xFF2C2C2E : 0xFFD1D1D6);
-                cv.drawRoundRect(roadL, roadY, roadR, roadY + dp(6), dp(3), dp(3), paint);
-                float dash = dp(14), period = dp(28);
-                float off = roadPhase % period;
-                paint.setColor(routeActive ? 0xFF0A84FF : (night ? 0xFF8E8E93 : 0xFFFFFFFF));
-                for (float dx = roadL - period + off; dx < roadR; dx += period) {
-                    float a = Math.max(roadL, dx), z = Math.min(roadR, dx + dash);
-                    if (z > a) cv.drawRoundRect(a, roadY + dp(2), z, roadY + dp(4), dp(1), dp(1), paint);
-                }
-            }
-
-            cv.save();
-            if (Math.abs(steerTilt) > 0.05f) cv.rotate(steerTilt, cx, carY + dh * 0.7f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setAlpha(255);
-            cv.drawBitmap(b, src, carDst, paint);
-            if (driving && !"custom".equals(shape)) {
-                // Spin the alloy wheels in step with real GPS speed
-                float wheelScale = scale;
-                float[] wx = {92f, 268f};
-                float wy = 132f;
-                for (float x0 : wx) {
-                    float x = carDst.left + (x0 - src.left) * wheelScale;
-                    float y = carDst.top + (wy - src.top) * wheelScale;
-                    paint.setColor(0xFF232629);
-                    cv.drawCircle(x, y, 26f * wheelScale, paint);
-                    paint.setColor(0xFF8C9298);
-                    cv.drawCircle(x, y, 17f * wheelScale, paint);
-                    paint.setColor(0xFF3E4348);
-                    cv.drawCircle(x, y, 14f * wheelScale, paint);
-                    paint.setColor(0xFFC5C9CC);
-                    for (int k = 0; k < 5; k++) {
-                        cv.save();
-                        cv.rotate((float) Math.toDegrees(wheelPhase + k * Math.PI * 2.0 / 5.0), x, y);
-                        tmpRect.set(x - 2.6f * wheelScale, y - 15.5f * wheelScale,
-                                x + 2.6f * wheelScale, y - 2f * wheelScale);
-                        cv.drawRoundRect(tmpRect, 1.5f * wheelScale, 1.5f * wheelScale, paint);
-                        cv.restore();
-                    }
-                    paint.setColor(0xFF7B8187);
-                    cv.drawCircle(x, y, 4.5f * wheelScale, paint);
-                }
-            }
-            cv.restore();
-        }
+        cv.drawText(mph ? "mph" : "km/h", cx, speedBaseY + dp(16), text);
 
         if (inWarning()) {
             // Real-cluster check lights inside the speedometer dial
@@ -518,7 +427,7 @@ final class CarGauge {
         text.setTypeface(boldFace);
         text.setTextSize(Math.min(dp(24), r.width() * 0.072f));
         text.setColor(accent);
-        cv.drawText(carName, cx, r.top + dp(48), text);
+        cv.drawText(carName, cx, r.top + dp(44), text);
     }
 
     private void drawGearIndicator(Canvas cv, float cx, float speedoBottom, float statsTop, float speedKmh, boolean driving,
@@ -567,15 +476,25 @@ final class CarGauge {
         stroke.setColor(overspeed ? warn : ((up || down) ? accent : 0xFF8E8E93));
         cv.drawRoundRect(gearBox, dp(8), dp(8), stroke);
 
-        // speed limit warning ON TOP of gear indicator
+        // speed limit warning + road name ON TOP of gear indicator
         if (overspeed && speedLimit > 0) {
             boolean blink = ((System.currentTimeMillis() / 500) % 2) == 0;
             int wc = blink ? warn : 0xFFFF6961;
             text.setTextAlign(Paint.Align.CENTER);
             text.setTypeface(boldFace);
-            text.setTextSize(dp(10f));
+            text.setTextSize(dp(10.5f));
             text.setColor(wc);
-            cv.drawText("LIMIT " + speedLimit, cx, by - dp(3), text);
+            cv.drawText("LIMIT " + speedLimit, cx, by - dp(4), text);
+            if (Prefs.bool(c, Prefs.AUTO_SPEED_LIMIT, true)) {
+                String roadName = Prefs.str(c, Prefs.ROAD_NAME, "").trim();
+                if (!roadName.isEmpty()) {
+                    if (roadName.length() > 30) roadName = roadName.substring(0, 29) + "…";
+                    text.setTypeface(medFace);
+                    text.setTextSize(dp(10f));
+                    text.setColor(fg);
+                    cv.drawText(roadName, cx, by - dp(17), text);
+                }
+            }
         }
 
         // gear number (big) - no "GEAR" label
@@ -656,35 +575,34 @@ final class CarGauge {
         else alpha = 1f;
         int a = (int) (alpha * 255);
 
-        // Telltale row inside the speedometer, below the digital speed and unit
-        float y = cy + radius * 0.84f;
-        float icon = Math.min(dp(10), radius * 0.09f);
-        float gap = Math.min(dp(28), radius * 0.25f);
-        float sx = cx - gap;
+        // Telltale check lights centered in the middle of the speedometer dial
+        float y = cy - radius * 0.34f;
+        float icon = Math.min(dp(12), radius * 0.085f);
+        float gap = Math.min(dp(34), radius * 0.24f);
 
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setColor((a << 24) | (warn & 0x00FFFFFF));
-        stroke.setStrokeWidth(dp(1.8f));
-        cv.drawCircle(sx - gap, y, icon * 0.35f, stroke);
-        cv.drawLine(sx - gap - icon * 0.7f, y + icon * 0.1f, sx - gap + icon * 0.7f, y - icon * 0.4f, stroke);
-        cv.drawLine(sx - gap + icon * 0.2f, y - icon * 0.8f, sx - gap + icon * 0.2f, y + icon * 0.8f, stroke);
+        stroke.setStrokeWidth(dp(2f));
+        cv.drawCircle(cx - gap, y, icon * 0.35f, stroke);
+        cv.drawLine(cx - gap - icon * 0.7f, y + icon * 0.1f, cx - gap + icon * 0.7f, y - icon * 0.4f, stroke);
+        cv.drawLine(cx - gap + icon * 0.2f, y - icon * 0.8f, cx - gap + icon * 0.2f, y + icon * 0.8f, stroke);
 
         stroke.setColor((a << 24) | (0xFF0A84FF));
-        tmpRect.set(sx - icon * 0.7f, y - icon * 0.8f, sx + icon * 0.7f, y + icon * 0.8f);
+        tmpRect.set(cx - icon * 0.7f, y - icon * 0.8f, cx + icon * 0.7f, y + icon * 0.8f);
         cv.drawRoundRect(tmpRect, dp(2), dp(2), stroke);
-        cv.drawLine(sx + icon * 0.1f, y, sx + icon * 0.45f, y, stroke);
+        cv.drawLine(cx + icon * 0.1f, y, cx + icon * 0.45f, y, stroke);
 
         stroke.setColor((a << 24) | (warn & 0x00FFFFFF));
-        tmpRect.set(sx + gap - icon * 0.55f, y - icon * 0.75f, sx + gap + icon * 0.25f, y + icon * 0.8f);
+        tmpRect.set(cx + gap - icon * 0.55f, y - icon * 0.75f, cx + gap + icon * 0.25f, y + icon * 0.8f);
         cv.drawRoundRect(tmpRect, dp(1.5f), dp(1.5f), stroke);
-        cv.drawLine(sx + gap + icon * 0.25f, y - icon * 0.35f, sx + gap + icon * 0.65f, y - icon * 0.05f, stroke);
-        cv.drawLine(sx + gap + icon * 0.65f, y - icon * 0.05f, sx + gap + icon * 0.65f, y + icon * 0.55f, stroke);
+        cv.drawLine(cx + gap + icon * 0.25f, y - icon * 0.35f, cx + gap + icon * 0.65f, y - icon * 0.05f, stroke);
+        cv.drawLine(cx + gap + icon * 0.65f, y - icon * 0.05f, cx + gap + icon * 0.65f, y + icon * 0.55f, stroke);
 
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(boldFace);
-        text.setTextSize(dp(10));
+        text.setTextSize(dp(11));
         text.setColor((a << 24) | (fg & 0x00FFFFFF));
-        cv.drawText("CHECK", cx, y + icon * 1.5f, text);
+        cv.drawText("CHECK", cx, y + icon * 1.9f, text);
     }
 
     private String greeting() {

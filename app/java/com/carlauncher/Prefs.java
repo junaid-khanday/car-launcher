@@ -42,8 +42,6 @@ final class Prefs {
     static final String QUICK_SLOT = "quick_slot_"; // optional icon-grid slot override
 
     // Car home feature settings
-    static final String CAR_SHAPE = "car_shape";        // sedan | suv | hatch | coupe | custom
-    static final String CAR_COLOR = "car_color";        // 0xFFRRGGBB
     static final String CAR_IMAGE = "car_image";        // path to chosen photo inside filesDir
     static final String CAR_MODEL = "car_model";        // preset id e.g. swift
     static final String CAR_NAME = "car_name";          // custom display name
@@ -84,6 +82,7 @@ final class Prefs {
     static final String WX_ENV = "wx_env";
     static final String AUTO_SPEED_LIMIT = "auto_speed_limit";
     static final String ROAD_SPEED_LIMIT = "road_speed_limit";
+    static final String ROAD_NAME = "road_name";
     static final String CRASH = "crash";
     static final String CRASH_AT = "crash_at";
     static final String LOW_FUEL_VOICE_AT = "low_fuel_voice_at"; // last low-fuel announcement time

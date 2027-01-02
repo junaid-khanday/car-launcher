@@ -70,8 +70,8 @@ public final class SetupActivity extends Activity {
                 desc = "Allow notification access so the media card shows song names and controls whichever app is playing.";
                 break;
             case 3:
-                title = "Your car";
-                desc = "Pick your car shape, colour, or your own photo, and toggle the start-up animation.";
+                title = "Display & intro";
+                desc = "Toggle the speedometer start-up animation.";
                 break;
             case 4:
                 title = "Shortcuts & boot";
@@ -137,21 +137,6 @@ public final class SetupActivity extends Activity {
                         Prefs.setBool(this, Prefs.MUTE, !Prefs.bool(this, Prefs.MUTE, false)));
                 break;
             case 3:
-                row("Car shape", niceShape(), () -> {
-                    String[] shapes = CarArt.SHAPES;
-                    String cur = Prefs.str(this, Prefs.CAR_SHAPE, "hatch");
-                    int idx = 0;
-                    for (int i = 0; i < shapes.length; i++) if (shapeKey(shapes[i]).equals(cur)) idx = i;
-                    Prefs.setStr(this, Prefs.CAR_SHAPE, shapeKey(shapes[(idx + 1) % shapes.length]));
-                });
-                row("Car colour", "Cycle", () -> {
-                    int[] colors = CarArt.COLORS;
-                    int cur = Prefs.integer(this, Prefs.CAR_COLOR, colors[0]);
-                    int idx = 0;
-                    for (int i = 0; i < colors.length; i++) if (colors[i] == cur) idx = i;
-                    Prefs.setInt(this, Prefs.CAR_COLOR, colors[(idx + 1) % colors.length]);
-                });
-                row("Custom car photo", "Choose", this::pickCarPhoto);
                 row("Start-up animation", onOff(Prefs.bool(this, Prefs.INTRO, true)), () ->
                         Prefs.setBool(this, Prefs.INTRO, !Prefs.bool(this, Prefs.INTRO, true)));
                 break;
@@ -255,29 +240,9 @@ public final class SetupActivity extends Activity {
         card.addView(line);
     }
 
-    private void pickCarPhoto() {
-        try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 21); }
-        catch (Exception ignored) { Toast.makeText(this, "No photo picker available", Toast.LENGTH_SHORT).show(); }
-    }
-
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == 21 && res == RESULT_OK && data != null && data.getData() != null) {
-            try {
-                android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeStream(
-                        getContentResolver().openInputStream(data.getData()));
-                if (b == null) return;
-                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                b.compress(android.graphics.Bitmap.CompressFormat.PNG, 85, bos);
-                java.io.FileOutputStream fos = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "car.png"));
-                fos.write(bos.toByteArray());
-                fos.close();
-                b.recycle();
-                Prefs.setStr(this, Prefs.CAR_SHAPE, "custom");
-            } catch (Exception e) {
-                Toast.makeText(this, "Could not load photo", Toast.LENGTH_SHORT).show();
-            }
-        } else if (req == 22 && res == RESULT_OK && data != null) {
+        if (req == 22 && res == RESULT_OK && data != null) {
             Prefs.setStr(this, Prefs.AUTO_APP, "other:" + data.getStringExtra("id"));
         }
         render();
@@ -324,15 +289,6 @@ public final class SetupActivity extends Activity {
         String s = Prefs.str(this, key, "");
         return s.isEmpty() ? "Not set" : (s.length() > 22 ? s.substring(0, 22) + "…" : s);
     }
-
-    private String niceShape() {
-        String s = Prefs.str(this, Prefs.CAR_SHAPE, "hatch");
-        if ("hatch".equals(s)) return "Hatchback";
-        for (String n : CarArt.SHAPES) if (shapeKey(n).equals(s)) return n;
-        return "Hatchback";
-    }
-
-    static String shapeKey(String display) { return display.toLowerCase().replace(" ", "").replace("photo", ""); }
 
     private String autoLabel() {
         String a = Prefs.str(this, Prefs.AUTO_APP, "");

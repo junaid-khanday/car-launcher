@@ -85,11 +85,24 @@ if ($r8Jar -and (Test-Path $pgConf)) {
     if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 }
 
-# 5. Add classes.dex (stored uncompressed, as zipalign expects)
+# 5. Normalize any Windows backslashes in asset paths and add classes.dex (leaving resources.arsc untouched as STORE)
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::Open($baseApk, [System.IO.Compression.ZipArchiveMode]::Update)
 try {
+    $toRename = @($archive.Entries | Where-Object { $_.FullName -like '*\*' })
+    foreach ($old in $toRename) {
+        $newName = $old.FullName -replace '\\', '/'
+        $ms = New-Object System.IO.MemoryStream
+        $in = $old.Open()
+        try { $in.CopyTo($ms) } finally { $in.Dispose() }
+        $bytes = $ms.ToArray()
+        $ms.Dispose()
+        $old.Delete()
+        $ne = $archive.CreateEntry($newName, [System.IO.Compression.CompressionLevel]::NoCompression)
+        $out = $ne.Open()
+        try { $out.Write($bytes, 0, $bytes.Length) } finally { $out.Dispose() }
+    }
     $existing = $archive.GetEntry('classes.dex')
     if ($existing) { $existing.Delete() }
     $entry = $archive.CreateEntry('classes.dex', [System.IO.Compression.CompressionLevel]::NoCompression)

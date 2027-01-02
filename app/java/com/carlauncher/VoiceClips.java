@@ -7,6 +7,7 @@ import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -21,9 +22,11 @@ import java.util.zip.GZIPInputStream;
  * on STREAM_MUSIC. Works on Topway T5 even without Android TTS while keeping the APK ultra-lite.
  */
 final class VoiceClips {
+    private static final String TAG = "VoiceClips";
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Queue<String> queue = new ArrayDeque<>();
     private static MediaPlayer active;
+    private static final AudioManager.OnAudioFocusChangeListener focusListener = fc -> {};
 
     private VoiceClips() {}
 
@@ -67,26 +70,50 @@ final class VoiceClips {
     }
 
     private static File ensureExtracted(Context app, String assetName) {
-        File out = new File(app.getCacheDir(), assetName);
+        File old = new File(app.getCacheDir(), assetName);
+        if (old.exists()) try { old.delete(); } catch (Throwable ignored) {}
+        File out = new File(app.getCacheDir(), "v2_" + assetName);
         if (out.exists() && out.length() > 100) return out;
         String gzName = assetName.endsWith(".wav")
                 ? assetName.substring(0, assetName.length() - 4) + ".gz"
                 : assetName + ".gz";
-        try (InputStream raw = app.getAssets().open("v/" + gzName);
-             GZIPInputStream in = new GZIPInputStream(raw);
-             FileOutputStream fos = new FileOutputStream(out)) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        InputStream raw = null;
+        try {
+            try {
+                raw = app.getAssets().open("v/" + gzName);
+            } catch (Throwable first) {
+                raw = app.getAssets().open("v\\" + gzName);
+            }
+            try (GZIPInputStream in = new GZIPInputStream(raw);
+                 FileOutputStream fos = new FileOutputStream(out)) {
+                raw = null; // closed by GZIPInputStream
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+            }
             return out;
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Log.w(TAG, "Failed to extract " + gzName, e);
+            try { out.delete(); } catch (Throwable ignored) {}
             return null;
+        } finally {
+            if (raw != null) try { raw.close(); } catch (Throwable ignored) {}
         }
+    }
+
+    private static void abandonFocus(Context app) {
+        try {
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) am.abandonAudioFocus(focusListener);
+        } catch (Throwable ignored) {}
     }
 
     private static void playNext(Context app) {
         String next = queue.poll();
-        if (next == null) return;
+        if (next == null) {
+            abandonFocus(app);
+            return;
+        }
         File f = ensureExtracted(app, next);
         if (f == null) {
             playNext(app);
@@ -95,7 +122,7 @@ final class VoiceClips {
         try {
             AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
             if (am != null) {
-                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC,
+                am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC,
                         AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
             }
             MediaPlayer mp = new MediaPlayer();
@@ -114,6 +141,7 @@ final class VoiceClips {
                 playNext(app);
             });
             mp.setOnErrorListener((p, what, extra) -> {
+                Log.w(TAG, "MediaPlayer error " + what + "/" + extra + " for " + next);
                 try { p.release(); } catch (Throwable ignored) {}
                 if (active == p) active = null;
                 playNext(app);
@@ -122,7 +150,9 @@ final class VoiceClips {
             active = mp;
             mp.prepare();
             mp.start();
-        } catch (Throwable ignored) {
+            Log.d(TAG, "Playing " + next);
+        } catch (Throwable e) {
+            Log.w(TAG, "Playback failed for " + next, e);
             active = null;
             playNext(app);
         }

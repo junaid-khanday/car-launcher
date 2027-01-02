@@ -35,6 +35,7 @@ final class MediaHub {
     private String btTitle;
     private String btArtist;
     private boolean btPlaying;
+    private boolean btSure; // the player itself said so, not just our play button
     private final BroadcastReceiver btMetaRx = new BroadcastReceiver() {
         @Override public void onReceive(Context ctx, Intent intent) {
             if (intent == null) return;
@@ -43,7 +44,7 @@ final class MediaHub {
             String a = intent.getStringExtra("artist");
             if (t != null && !t.trim().isEmpty()) btTitle = t.trim();
             if (a != null && !a.trim().isEmpty()) btArtist = a.trim();
-            if (intent.hasExtra("playing")) btPlaying = intent.getBooleanExtra("playing", btPlaying);
+            if (intent.hasExtra("playing")) { btPlaying = intent.getBooleanExtra("playing", btPlaying); btSure = true; }
             if ("com.android.music.playbackcomplete".equals(intent.getAction())) btPlaying = false;
             if (cb != null) main.post(() -> cb.onChanged());
         }
@@ -147,6 +148,9 @@ final class MediaHub {
         }
     }
 
+    /** Another app or phone is certainly playing, so the video should make way. */
+    boolean otherPlaying() { return isPlaying() && (active != null || btSure); }
+
     boolean isPlaying() {
         if (active != null && active.getPlaybackState() != null) {
             return active.getPlaybackState().getState() == PlaybackState.STATE_PLAYING;
@@ -222,6 +226,7 @@ final class MediaHub {
             return;
         }
         btPlaying = !btPlaying;
+        btSure = false;
         dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
         if (cb != null) cb.onChanged();
     }

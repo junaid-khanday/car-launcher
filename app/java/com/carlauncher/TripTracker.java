@@ -39,6 +39,11 @@ final class TripTracker implements LocationListener {
     private double pendingM;          // driven but not saved yet
     private long flushedMs;
     private boolean dopplerSeen;      // this GPS reports speed
+    private int steadySteps;          // steps in one direction while the GPS says "standing"
+    private float stepCourse;
+    private boolean speedGone;        // the GPS did give a speed before
+    private double skippedM;
+    private long skippedMs;
     private long lastUpdateMs;
     private float speedMps;
     private double tripMeters;
@@ -70,8 +75,57 @@ final class TripTracker implements LocationListener {
         lm = (LocationManager) appCtx.getSystemService(Context.LOCATION_SERVICE);
     }
 
+    // ---- Fuel used while standing with the engine on ----
+    private static final long IDLE_TICK_MS = 5_000, IDLE_MAX_MS = 20 * 60_000L;
+    private long idleTickMs, idleRunMs;
+    private double idleL; // used but not saved yet
+    private final Runnable idleTick = new Runnable() {
+        @Override public void run() {
+            countIdle();
+            simHandler.postDelayed(this, IDLE_TICK_MS);
+        }
+    };
+
+    /** Typical petrol engine at idle: a little over half a litre an hour per litre of engine size. */
+    static float idleLph(Context c) {
+        float size = Prefs.flt(c, Prefs.OBD_CC, 0f);
+        return 0.58f * (size > 0f ? size : 1.2f);
+    }
+
+    private void countIdle() {
+        long now = android.os.SystemClock.elapsedRealtime(), dt = idleTickMs > 0 ? now - idleTickMs : 0;
+        idleTickMs = now;
+        if (dt > 60_000) idleRunMs = 0; // the unit slept: a new trip
+        boolean moving = speedKmh() >= 1f;
+        if (moving) idleRunMs = 0;
+        float rate = 0f;
+        if (!moving && !simRunning && dt > 0 && dt <= 15_000 && Prefs.bool(appCtx, Prefs.IDLE_FUEL, true)) {
+            ObdClient.Snapshot s = obdFresh() ? ObdClient.snapshot() : null;
+            if (s != null && !Float.isNaN(s.rpm)) { // the car says whether its engine runs, and often how much it burns
+                boolean tankSensor = !Float.isNaN(s.fuelPct) && s.fuelPct >= 0f;
+                if (s.rpm > 300f && !tankSensor) rate = s.fuelLph > 0.1f && s.fuelLph < 4f ? s.fuelLph : idleLph(appCtx);
+            } else if (idleRunMs < IDLE_MAX_MS) {
+                // Without OBD the engine cannot be seen. The unit is on, so it probably runs; after 20 minutes it probably does not
+                android.os.PowerManager pm = (android.os.PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+                if (pm == null || pm.isInteractive()) rate = idleLph(appCtx);
+            }
+            idleRunMs += dt;
+        }
+        idleL += rate * dt / 3_600_000.0;
+        if (idleL >= 0.005 || (moving && idleL > 0)) {
+            float fuel = Prefs.flt(appCtx, Prefs.CAR_FUEL_L, 0f);
+            if (fuel > 0f) Prefs.setFlt(appCtx, Prefs.CAR_FUEL_L, (float) Math.max(0.0, fuel - idleL));
+            android.util.Log.d("Trip", String.format(Locale.US, "idle fuel %.4f L, %.3f L left", idleL, Math.max(0.0, fuel - idleL)));
+            idleL = 0;
+        }
+    }
+
     void start() {
         activityActive = true;
+        if (idleTickMs == 0) {
+            idleTickMs = android.os.SystemClock.elapsedRealtime();
+            simHandler.postDelayed(idleTick, IDLE_TICK_MS);
+        }
         if (running || lm == null) return;
         try {
             if (last == null) {
@@ -300,6 +354,16 @@ final class TripTracker implements LocationListener {
     double longitude() { return lon; }
     boolean hasCoords() { return last != null; }
     float bearingDeg() { return bearingDeg; }
+
+    private boolean reversing;
+    /** In reverse the car moves one way and points the other. */
+    void setReversing(boolean on) {
+        if (on == reversing) return;
+        reversing = on;
+        turnFrom = null;
+    }
+    boolean reversing() { return reversing; }
+    private float facing(float course) { return reversing ? (course + 180f) % 360f : course; }
     private static float distance(double la, double lo, Location b) {
         float[] r = new float[1];
         Location.distanceBetween(la, lo, b.getLatitude(), b.getLongitude(), r);
@@ -330,6 +394,32 @@ final class TripTracker implements LocationListener {
         android.util.Log.d("Trip", "trip " + Math.round(tripMeters) + " m");
     }
 
+    /** The GPS can stop giving a speed halfway. Drift wanders about; steady steps in one direction at driving pace are a drive. */
+    private void speedLost(Location loc, float away, long since, float mean) {
+        float course = anchor.bearingTo(loc);
+        boolean pace = mean >= 3f && mean <= 60f;
+        boolean straight = Math.abs(((course - stepCourse) % 360f + 540f) % 360f - 180f) < 50f;
+        if (!pace || steadySteps == 0 || !straight) {
+            steadySteps = 0;
+            skippedM = 0;
+            skippedMs = 0;
+        }
+        stepCourse = course;
+        if (!pace) return;
+        if (++steadySteps < 3) {
+            skippedM += away;
+            skippedMs += since;
+            return;
+        }
+        drove(skippedM, skippedMs, mean * 3.6f);
+        skippedM = 0;
+        skippedMs = 0;
+        steadySteps = 0;
+        speedGone = true;
+        movedMs = android.os.SystemClock.elapsedRealtime();
+        dopplerSeen = false; // from here on measure by position, until a speed comes again
+    }
+
     @Override public void onLocationChanged(Location loc) {
         if (loc == null) return;
         long el = android.os.SystemClock.elapsedRealtime(), at = loc.getElapsedRealtimeNanos() / 1_000_000L;
@@ -338,15 +428,25 @@ final class TripTracker implements LocationListener {
         boolean gps = LocationManager.GPS_PROVIDER.equals(loc.getProvider());
         // Network positions can be hundreds of metres out: only a stand-in while there is no GPS
         if (!gps && ((gpsFixMs > 0 && el - gpsFixMs < 30_000) || (last != null && acc > 500f))) return;
+        // A frozen GPS repeats its last fix, speed included, but a moving car never reports the very same spot twice.
+        // That is no fix at all: once real ones return, the distance driven meanwhile is added like after a tunnel.
+        if (last != null && loc.hasSpeed() && loc.getSpeed() >= 0.6f && last.getLatitude() == loc.getLatitude()
+                && last.getLongitude() == loc.getLongitude()) return;
         if (gps) gpsFixMs = el;
 
         boolean obd = obdFresh(), exact = gps || acc <= 30f;
         long now = System.currentTimeMillis(), dt = lastFixMs > 0 ? at - lastFixMs : 0;
         float v = obd ? obdSpeedMps : loc.hasSpeed() ? loc.getSpeed() : 0f;
-        // A frozen GPS repeats its last fix, speed included. A moving car never reports the very same spot twice.
-        if (!obd && last != null && last.getLatitude() == loc.getLatitude() && last.getLongitude() == loc.getLongitude()) v = 0f;
         boolean moving = v >= (obd ? 0.3f : 0.6f);
-        if (loc.hasSpeed() && v > 0.6f && !obd) dopplerSeen = true;
+        if (loc.hasSpeed() && v > 0.6f && !obd) {
+            dopplerSeen = true;
+            steadySteps = 0;
+        }
+        // Standing again after driving without GPS speed: believe "speed 0" again, so drift cannot count
+        if (speedGone && !dopplerSeen && el - movedMs > 12_000) {
+            dopplerSeen = true;
+            steadySteps = 0;
+        }
         float away = anchor == null ? 0f : anchor.distanceTo(loc);
         boolean reanchor = false;
         if (anchor == null || obd) { // with OBD the distance comes from the car itself
@@ -359,8 +459,16 @@ final class TripTracker implements LocationListener {
         } else if (away > Math.max(20f, 2.5f * acc)) {
             long since = at - anchorMs;
             float mean = since > 0 ? away / (since / 1000f) : 999f;
+            if (dopplerSeen && !moving && dt <= 3000) speedLost(loc, away, since, mean);
             // Out of a tunnel, or a GPS that reports no speed: count the straight distance. Otherwise it is drift.
-            if (mean <= 60f && since < 45 * 60_000L && (dt > 3000 || !dopplerSeen)) {
+            boolean byPosition = dt <= 3000 && !moving && !dopplerSeen;
+            boolean back = false;
+            if (byPosition) { // a car keeps its direction from step to step, drift jumps back and forth
+                float course = anchor.bearingTo(loc);
+                back = Math.abs(((course - stepCourse) % 360f + 540f) % 360f - 180f) > 80f;
+                stepCourse = course;
+            }
+            if (!back && mean <= 60f && since < 45 * 60_000L && (dt > 3000 || !dopplerSeen)) {
                 if (!moving && dt <= 3000) {
                     v = mean;
                     moving = true;
@@ -389,12 +497,12 @@ final class TripTracker implements LocationListener {
         // Some GPS chips report exactly 0 when they do not know it: work it out from the movement instead.
         if (moving && v > 1f) {
             if (loc.hasBearing() && loc.getBearing() != 0f) {
-                bearingDeg = loc.getBearing();
+                bearingDeg = facing(loc.getBearing());
                 turnFrom = loc;
             } else if (turnFrom == null || turnFrom.distanceTo(loc) > 200f) {
                 turnFrom = loc;
             } else if (turnFrom.distanceTo(loc) > 7f) {
-                bearingDeg = (turnFrom.bearingTo(loc) + 360f) % 360f;
+                bearingDeg = facing((turnFrom.bearingTo(loc) + 360f) % 360f);
                 turnFrom = loc;
             }
         }

@@ -111,7 +111,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         trip = TripTracker.shared(this);
         media = new MediaHub(this, new MediaHub.Callback() {
             @Override public void onChanged() {
-                if (videoOpen && media != null && media.isPlaying()) closeInCardVideo();
+                if (videoOpen && media != null && media.otherPlaying()) {
+                    android.util.Log.i("CarLauncher", "Video closed: other media is playing");
+                    closeInCardVideo();
+                }
                 if (view != null) view.invalidate();
             }
         });
@@ -216,9 +219,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
         // Keep videoWeb playing across Camera, Navigation, Settings, etc. until user pauses or closes it.
         if (videoOpen && videoWeb != null && !videoIsLocal && !isFinishing()) {
             markVideoSystemTransition();
-            moveVideoToBgOverlay(true);
-            videoWeb.resumeTimers();
-            scheduleBgResumeBurst();
+            if (!onYouTube()) {
+                moveVideoToBgOverlay(true);
+                videoWeb.resumeTimers();
+                scheduleBgResumeBurst();
+            }
         }
         if (localVideo != null && localVideo.isPlaying()) localVideo.pause();
         view.onPause();
@@ -231,7 +236,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (!hasFocus) {
                 markVideoSystemTransition();
                 videoWeb.resumeTimers();
-                scheduleBgResumeBurst();
+                if (!onYouTube()) scheduleBgResumeBurst();
             } else {
                 // Returning from reverse camera / system overlay: restore and resume playback.
                 moveVideoToBgOverlay(false);
@@ -928,15 +933,18 @@ public final class MainActivity extends android.app.Activity implements HomeView
         final boolean fillCard = !videoFullscreen;
         String js = "(function(){"
                 + "if(!window.__clVisKeep){window.__clVisKeep=1;"
-                + "try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});"
+                // YouTube decides itself about playing in the background. Hiding the change from it left the video stuck on return.
+                + "var yt=/(^|\\.)youtube\\.com$/.test(location.hostname);"
+                + "if(!yt){try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});"
                 + "Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}"
                 + "try{var stopEv=function(ev){ev.stopImmediatePropagation();};"
                 + "document.addEventListener('visibilitychange',stopEv,true);"
                 + "document.addEventListener('webkitvisibilitychange',stopEv,true);"
                 + "window.addEventListener('pagehide',stopEv,true);"
-                + "window.addEventListener('blur',stopEv,true);}catch(e){}"
+                + "window.addEventListener('blur',stopEv,true);}catch(e){}}"
                 + "document.addEventListener('play',function(ev){if(ev&&ev.target&&ev.target.tagName==='VIDEO'){window.__clWantPlay=true;}},true);"
                 + "document.addEventListener('pause',function(ev){if(ev&&ev.target&&ev.target.tagName==='VIDEO'){"
+                + "if(yt&&(document.hidden||Date.now()-(window.__clSysBgAt||0)<4000)){return;}" // not the user: carry on when back
                 + "if(Date.now()-(window.__clSysBgAt||0)<4000){"
                 + "if(window.__clWantPlay){setTimeout(function(){try{var mp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');"
                 + "if(mp&&typeof mp.playVideo==='function')mp.playVideo();else ev.target.play();}catch(e){}},80);}"
@@ -948,7 +956,9 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "var css='*{-webkit-tap-highlight-color:transparent!important;outline:none!important}'"
                 + "+'ytm-pivot-bar-renderer,ytm-guide-renderer,#guide,.ytmDrawerLayoutContainerDrawerLayout,[class*=\"DrawerLayout\"],a[aria-label*=\"Open App\"],button[aria-label*=\"Open App\"],.open-app-button{display:none!important}'"
                 + "+'html,body{margin:0!important;padding:0!important;background:#000!important;overflow-x:hidden!important}';"
-                + "if(" + fillCard + " && isWatch){"
+                + "if(isWatch){"
+                // The player must lie above the playlist panel, and its buttons must stay clear of our close button
+                + "css+='#player-container-id{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;padding:0!important;z-index:2147483600!important;background:#000!important}.player-controls-top{box-sizing:border-box!important;padding-right:48px!important}';"
                 // Video fills the full card at z-index 2147483640; YouTube's OWN controls sit clickable ABOVE it at 2147483646.
                 + "css+='video{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483640!important;margin:0!important;padding:0!important;}'"
                 + "+'#player-control-overlay,.player-control-overlay,.player-controls-content{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;z-index:2147483646!important;pointer-events:auto!important;}'"
@@ -956,7 +966,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "}"
                 + "if(s.textContent!==css)s.textContent=css;"
                 + "var btns=document.querySelectorAll('a,button');for(var i=0;i<btns.length;i++){var tx=(btns[i].innerText||'').trim();if(tx==='Open App'||tx==='OPEN APP'){btns[i].style.display='none';}}"
-                + "if(" + fillCard + " && isWatch){window.scrollTo(0,0);if(window.__clLastUrl!==location.href){window.__clLastUrl=location.href;return 'new-watch';}}"
+                + "if(isWatch){window.scrollTo(0,0);if(" + fillCard + " && window.__clLastUrl!==location.href){window.__clLastUrl=location.href;return 'new-watch';}}"
                 + "return 'ok';"
                 + "})();";
         videoWeb.evaluateJavascript(js, res -> {
@@ -976,6 +986,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
                 + "if(mp&&typeof mp.playVideo==='function'){if(typeof mp.getPlayerState!=='function'||mp.getPlayerState()!==1){try{mp.playVideo();}catch(e){}}return;}"
                 + "var v=document.querySelector('video');if(v&&v.paused){try{var pb=document.querySelector('button[aria-label*=\"Play\"],.ytm-play-pause-button,.player-control-play-pause-icon');if(pb)pb.click();else v.play();}catch(e){}}"
                 + "})();", null);
+    }
+
+    private boolean onYouTube() {
+        String host = videoWeb == null || videoWeb.getUrl() == null ? null : android.net.Uri.parse(videoWeb.getUrl()).getHost();
+        return host != null && (host.equals("youtube.com") || host.endsWith(".youtube.com"));
     }
 
     private void markVideoSystemTransition() {

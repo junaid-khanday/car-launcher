@@ -395,9 +395,9 @@ final class CarGauge {
     private void updatePose(TripTracker trip, float bearingDeg, float dt) {
         if (!trip.hasCoords()) { snap = null; readTraffic(0f); return; }
         double la = trip.latitude(), lo = trip.longitude(), kLon = 111000.0 * Math.max(0.2, Math.cos(Math.toRadians(la)));
-        float v = trip.speedKmh() / 3.6f, age = trip.fixAgeS();
+        float v = trip.speedKmh() / 3.6f * (trip.reversing() ? -1f : 1f), age = trip.fixAgeS();
         boolean first = !poseInit || dt >= 1f;
-        boolean followed = RouteClient.follow(v, age, dt, onRoute);
+        boolean followed = RouteClient.follow(Math.max(0f, v), age, dt, onRoute);
         double baseLat, baseLon;
         float target;
         if (followed) {
@@ -433,7 +433,7 @@ final class CarGauge {
         }
         poseInit = true;
         readTraffic(trip.speedKmh());
-        moveTraffic(v, dt);
+        moveTraffic(Math.max(0f, v), dt);
         if (!headingInit) {
             smoothHeadingDeg = target;
             headingInit = !RoadMapClient.roads().isEmpty();

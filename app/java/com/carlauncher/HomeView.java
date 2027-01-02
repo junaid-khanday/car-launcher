@@ -249,7 +249,11 @@ final class HomeView extends View {
         this.gauge = new CarGauge(c);
         this.map = new MapPane(c);
         this.vehicle = new VehicleBridge(c, new VehicleBridge.Listener() {
-            @Override public void onVehicleState() { updateDayNight(); invalidate(); }
+            @Override public void onVehicleState() {
+                trip.setReversing(HomeView.this.vehicle.state().reverse || "R".equalsIgnoreCase(HomeView.this.vehicle.state().gear));
+                updateDayNight();
+                invalidate();
+            }
             @Override public void onSteeringKey(int keyCode) {
                 VehicleBridge.handleKey(keyCode, HomeView.this.media, null);
             }

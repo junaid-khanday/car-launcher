@@ -340,6 +340,10 @@ public final class SettingsActivity extends Activity {
             Prefs.setBool(this, Prefs.NAV_VOICE, !Prefs.bool(this, Prefs.NAV_VOICE, true));
             rebuild();
         });
+        row("Fuel while idling", "Counts about " + String.format(java.util.Locale.US, "%.1f", TripTracker.idleLph(this)) + " L per hour while you stand with the engine on", onOff(Prefs.bool(this, Prefs.IDLE_FUEL, true)), v -> {
+            Prefs.setBool(this, Prefs.IDLE_FUEL, !Prefs.bool(this, Prefs.IDLE_FUEL, true));
+            rebuild();
+        });
         row("Live traffic", "Shows more cars ahead when your road is busy. Uses TomTom", TrafficClient.status(this), v -> trafficKeyDialog());
         boolean autoLimit = Prefs.bool(this, Prefs.AUTO_SPEED_LIMIT, true);
         int roadLim = Prefs.integer(this, Prefs.ROAD_SPEED_LIMIT, 0);

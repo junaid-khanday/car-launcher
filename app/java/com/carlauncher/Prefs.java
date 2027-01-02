@@ -50,6 +50,7 @@ final class Prefs {
     static final String CAR_MILEAGE = "car_mileage";    // km/l (display/reference)
     static final String CAR_MAX_SPEED = "car_max_speed"; // km/h dial/gear reference
     static final String CAR_TANK_L = "car_tank_l";      // tank capacity liters
+    static final String IDLE_FUEL = "idle_fuel";        // count fuel while standing with the engine on
     static final String CAR_FUEL_L = "car_fuel_l";      // fuel left liters
     static final String CAR_AVG_MANUAL = "car_avg_manual"; // manual avg km/h override (0=auto)
     static final String CAR_NEXT_REFUEL_KM = "car_next_refuel_km"; // next refuel at odo km (0=unset)

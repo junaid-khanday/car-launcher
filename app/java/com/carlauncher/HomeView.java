@@ -174,6 +174,8 @@ final class HomeView extends View {
     }
     private int pressed = -1;
     private int longPressTarget = -1;
+    private final RoadCamera roadCam;
+    private long droveAt;
     private final int minFrameMs; // 1 GB units get fewer frames so music and GPS keep their share
     private float drawMs = 20f; // average time one frame takes to record
     private final RectF routeEndRect = new RectF(), routeVoiceRect = new RectF();
@@ -205,10 +207,11 @@ final class HomeView extends View {
             if (trip.hasCoords()) {
                 RoadMapClient.maybeRefresh(c, trip.latitude(), trip.longitude(), trip.bearingDeg(), trip.speedKmh(), () -> postInvalidate());
             }
+            roadCamera();
             invalidate();
             // Save CPU/battery on low-power head units: 33ms intro, 7-15fps driving depending on how fast this unit draws, 10s parked idle
             long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f || trip.displaySpeedKmh() > 0.5f ? Math.max(minFrameMs, Math.min(140, Math.round(drawMs * 5f)))
-                    : gauge.trafficMoving() ? 2L * minFrameMs : 10000);
+                    : gauge.trafficMoving() || roadCam.running() ? 2L * minFrameMs : 10000);
             handler.postDelayed(this, delay);
         }
     };
@@ -247,10 +250,13 @@ final class HomeView extends View {
         ((android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(mem);
         this.minFrameMs = mem.totalMem < 1600L * 1024 * 1024 ? 90 : 66;
         this.gauge = new CarGauge(c);
+        this.roadCam = new RoadCamera(c);
+        gauge.setCamera(roadCam);
         this.map = new MapPane(c);
         this.vehicle = new VehicleBridge(c, new VehicleBridge.Listener() {
             @Override public void onVehicleState() {
                 trip.setReversing(HomeView.this.vehicle.state().reverse || "R".equalsIgnoreCase(HomeView.this.vehicle.state().gear));
+                if (trip.reversing()) roadCam.stop(); // leaves the camera to the unit's own reverse view at once
                 updateDayNight();
                 invalidate();
             }
@@ -302,10 +308,20 @@ final class HomeView extends View {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(longPress);
         handler.removeCallbacks(firstWxFallback);
+        roadCam.stop();
         trip.stop();
     }
 
+    /** The camera reads the road only while driving; short stops at lights keep it on. */
+    private void roadCamera() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (trip.speedKmh() > 4f) droveAt = now;
+        boolean want = droveAt > 0 && now - droveAt < 60_000 && !trip.reversing() && RoadCamera.chosen(c) && RoadCamera.allowed(c);
+        if (want) roadCam.start(); else roadCam.stop();
+    }
+
     void onDestroy() {
+        roadCam.stop();
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(longPress);
         vehicle.unregister();

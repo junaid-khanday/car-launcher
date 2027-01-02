@@ -44,6 +44,9 @@ final class SectionIcon extends View {
                 path.addCircle(12, 10, 2.5f, Path.Direction.CW);
                 path.moveTo(12, 21); path.cubicTo(7, 15.5f, 5, 13, 5, 10); path.cubicTo(5, 1, 19, 1, 19, 10); path.cubicTo(19, 13, 17, 15.5f, 12, 21);
                 break;
+            case "360 view":
+                path.addRoundRect(9.5f, 7.5f, 14.5f, 16.5f, 1.8f, 1.8f, Path.Direction.CW); path.addArc(3, 3, 21, 21, -60, 120); path.addArc(3, 3, 21, 21, 120, 120);
+                break;
             case "Welcome sound":
                 lines(4, 9.5f, 7.5f, 9.5f, 12, 5.5f, 12, 18.5f, 7.5f, 14.5f, 4, 14.5f, 4, 9.5f);
                 path.addArc(9, 7, 18, 17, -50, 100); path.addArc(8, 4, 22, 20, -45, 90);

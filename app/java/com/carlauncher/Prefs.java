@@ -51,6 +51,12 @@ final class Prefs {
     static final String CAR_MAX_SPEED = "car_max_speed"; // km/h dial/gear reference
     static final String CAR_TANK_L = "car_tank_l";      // tank capacity liters
     static final String IDLE_FUEL = "idle_fuel";        // count fuel while standing with the engine on
+    static final String ROAD_CAM = "road_cam";          // camera id that reads the road, empty = none picked
+    static final String ROAD_CAM_ON = "road_cam_on";    // 360 view section switch, off until the owner has a camera
+    static final String ROAD_CAM_REAR = "road_cam_rear", ROAD_CAM_REAR_PLAIN = "road_cam_rear_plain"; // part with the rear view (0 = none); true = not mirrored
+    static final String ROAD_CAM_LEFT = "road_cam_left", ROAD_CAM_RIGHT = "road_cam_right", ROAD_CAM_SIDE_TILT = "road_cam_side_tilt", ROAD_CAM_DRAWN = "road_cam_drawn"; // side views, degrees down, true = drawn road in place of the real view
+    static final String ROAD_CAM_FIT = "road_cam_fit";  // where the camera sits, learned while driving
+    static final String ROAD_CAM_PART = "road_cam_part", ROAD_CAM_TURN = "road_cam_turn", ROAD_CAM_LENS = "road_cam_lens";
     static final String CAR_FUEL_L = "car_fuel_l";      // fuel left liters
     static final String CAR_AVG_MANUAL = "car_avg_manual"; // manual avg km/h override (0=auto)
     static final String CAR_NEXT_REFUEL_KM = "car_next_refuel_km"; // next refuel at odo km (0=unset)

@@ -55,7 +55,7 @@ public final class SettingsActivity extends Activity {
     private Dialog sheet;
 
     private static final String[] SECTIONS = {
-            "Display & look", "Vehicle", "Driving", "Region & location", "Welcome sound",
+            "Display & look", "Vehicle", "Driving", "360 view", "Region & location", "Welcome sound",
             "Shortcuts", "Engine & tools", "Permissions", "Home & safety", "Topway T5 MCU & CAN", "About device", "Software update"
     };
 
@@ -324,6 +324,41 @@ public final class SettingsActivity extends Activity {
             rebuild();
         });
 
+        // ---- 360 view ----
+        section("360 view");
+        boolean camOn = Prefs.bool(this, Prefs.ROAD_CAM_ON, false), camPicked = !Prefs.str(this, Prefs.ROAD_CAM, "").isEmpty();
+        row("360 view", "Shows the real road around your car on the home screen while you drive", onOff(camOn), v -> {
+            Prefs.setBool(this, Prefs.ROAD_CAM_ON, !camOn);
+            rebuild();
+            if (!camOn && (!camPicked || !RoadCamera.allowed(this))) pickCamera();
+        });
+        row("Camera", camPicked && !RoadCamera.allowed(this) ? "Camera permission is off. Tap to allow it" : "Nothing is recorded or sent",
+                camPicked ? RoadCamera.label(this, Prefs.str(this, Prefs.ROAD_CAM, "")) : "Not picked", v -> pickCamera());
+        int part = Prefs.integer(this, Prefs.ROAD_CAM_PART, 3), lens = Prefs.integer(this, Prefs.ROAD_CAM_LENS, 2), turn = Prefs.integer(this, Prefs.ROAD_CAM_TURN, 0);
+        row("Front view", "Many 360 cameras put four views in one picture. Pick the one looking ahead", RoadCamera.PARTS[part], v -> iosChoice("Where is the front view?", RoadCamera.PARTS, part, i -> camSet(Prefs.ROAD_CAM_PART, i)));
+        int rear = Prefs.integer(this, Prefs.ROAD_CAM_REAR, 4);
+        String[] rears = RoadCamera.PARTS.clone();
+        rears[0] = "None";
+        row("Rear view", null, rears[rear], v -> iosChoice("Where is the rear view?", rears, rear, i -> camSet(Prefs.ROAD_CAM_REAR, i)));
+        if (rear > 0) {
+            boolean plain = Prefs.bool(this, Prefs.ROAD_CAM_REAR_PLAIN, false);
+            row("Rear view is mirrored", "On when it looks like the inside mirror", onOff(!plain), v -> { Prefs.setBool(this, Prefs.ROAD_CAM_REAR_PLAIN, !plain); rebuild(); });
+        }
+        if (rear > 0) {
+            int left = Prefs.integer(this, Prefs.ROAD_CAM_LEFT, 5), right = Prefs.integer(this, Prefs.ROAD_CAM_RIGHT, 6);
+            row("Left view", null, rears[left], v -> iosChoice("Where is the left view?", rears, left, i -> camSet(Prefs.ROAD_CAM_LEFT, i)));
+            row("Right view", null, rears[right], v -> iosChoice("Where is the right view?", rears, right, i -> camSet(Prefs.ROAD_CAM_RIGHT, i)));
+        }
+        if (RoadCamera.full(this)) {
+            boolean drawn = Prefs.bool(this, Prefs.ROAD_CAM_DRAWN, false);
+            row("Real surroundings", "Off draws the road and the cars the camera sees instead", onOff(!drawn), v -> { Prefs.setBool(this, Prefs.ROAD_CAM_DRAWN, !drawn); rebuild(); });
+            int tilt = Prefs.integer(this, Prefs.ROAD_CAM_SIDE_TILT, 40);
+            row("Side cameras look down", "Change it if lines beside the car do not meet", tilt + "°", v -> camSet(Prefs.ROAD_CAM_SIDE_TILT, tilt >= 70 ? 20 : tilt + 5));
+        } else row("Real surroundings", "Needs the front, rear, left and right view", "Not set", null);
+        row("Camera lens", null, RoadCamera.LENSES[lens], v -> iosChoice("Camera lens", RoadCamera.LENSES, lens, i -> camSet(Prefs.ROAD_CAM_LENS, i)));
+        row("Turn picture", null, turn + "°", v -> camSet(Prefs.ROAD_CAM_TURN, (turn + 90) % 360));
+        row("Check camera", "Shows what the launcher sees, with the lanes it found", "Open", v -> checkCamera());
+
         // ---- Region & location ----
         section("Region & location");
         row("Region / city", "Used for AQI/weather when GPS is unavailable", shortText(Prefs.REGION), v -> promptGeo(Prefs.REGION, "Region / city (e.g. Srinagar, J&K)"));
@@ -340,8 +375,8 @@ public final class SettingsActivity extends Activity {
             Prefs.setBool(this, Prefs.NAV_VOICE, !Prefs.bool(this, Prefs.NAV_VOICE, true));
             rebuild();
         });
-        row("Fuel while idling", "Counts about " + String.format(java.util.Locale.US, "%.1f", TripTracker.idleLph(this)) + " L per hour while you stand with the engine on", onOff(Prefs.bool(this, Prefs.IDLE_FUEL, true)), v -> {
-            Prefs.setBool(this, Prefs.IDLE_FUEL, !Prefs.bool(this, Prefs.IDLE_FUEL, true));
+        row("Fuel while idling", "Counts about " + String.format(java.util.Locale.US, "%.1f", TripTracker.idleLph(this)) + " L per hour while you stand with the engine on", onOff(Prefs.bool(this, Prefs.IDLE_FUEL, false)), v -> {
+            Prefs.setBool(this, Prefs.IDLE_FUEL, !Prefs.bool(this, Prefs.IDLE_FUEL, false));
             rebuild();
         });
         row("Live traffic", "Shows more cars ahead when your road is busy. Uses TomTom", TrafficClient.status(this), v -> trafficKeyDialog());
@@ -697,6 +732,7 @@ public final class SettingsActivity extends Activity {
         }
         if ("Welcome sound".equals(title)) return "Greeting, sound file, record, delay";
         if ("Driving".equals(title)) return "Units, speed limit, weather, trip, boot";
+        if ("360 view".equals(title)) return (Prefs.bool(this, Prefs.ROAD_CAM_ON, false) ? "On" : "Off") + " · For cars with a 360 camera";
         if ("Shortcuts".equals(title)) return "Android Auto, Maps, quick icons, hidden apps";
         if ("Engine & tools".equals(title)) return "OBD-II, setup & diagnostics";
         if ("Permissions".equals(title)) return "GPS and song access";
@@ -1096,6 +1132,94 @@ public final class SettingsActivity extends Activity {
                 () -> {},
                 () -> onSave.save(et.getText().toString().trim())
         }, true);
+    }
+
+    private void camSet(String key, int v) {
+        Prefs.setInt(this, key, v);
+        rebuild();
+    }
+
+    private void pickCamera() {
+        if (!Prefs.str(this, Prefs.ROAD_CAM, "").isEmpty() && !RoadCamera.allowed(this)) { requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 12); return; }
+        String[] ids = RoadCamera.ids(this), names = new String[ids.length + 1];
+        names[0] = "None";
+        int sel = 0;
+        for (int i = 0; i < ids.length; i++) {
+            names[i + 1] = RoadCamera.label(this, ids[i]);
+            if (ids[i].equals(Prefs.str(this, Prefs.ROAD_CAM, ""))) sel = i + 1;
+        }
+        iosChoice(ids.length == 0 ? "No camera found on this unit yet" : "Which camera?", names, sel, i -> {
+            Prefs.setStr(this, Prefs.ROAD_CAM, i == 0 ? "" : ids[i - 1]);
+            rebuild();
+            if (i > 0 && !RoadCamera.allowed(this)) requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 12);
+        });
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
+        super.onRequestPermissionsResult(req, perms, grants);
+        if (req == 12) rebuild();
+    }
+
+    /** Standing still only: a small live picture to set the camera up. */
+    private void checkCamera() {
+        final int w = RoadVision.W, h = RoadVision.H;
+        final android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        final int[] px = new int[w * h];
+        final android.graphics.Canvas cv = new android.graphics.Canvas(bmp);
+        final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        final android.widget.ImageView iv = new android.widget.ImageView(this);
+        iv.setAdjustViewBounds(true);
+        iv.setImageBitmap(bmp);
+        iv.setMinimumHeight(Math.round(dp(200)));
+        final TextView note = new TextView(this);
+        note.setTextColor(pal.sub);
+        note.setPadding(0, Math.round(dp(10)), 0, 0);
+        note.setText("Starting the camera…");
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Math.round(dp(20)), Math.round(dp(8)), Math.round(dp(20)), 0);
+        body.addView(iv, new LinearLayout.LayoutParams(-1, Math.round(dp(200))));
+        body.addView(note);
+        final RoadCamera rc = new RoadCamera(this);
+        rc.preview = (grey, s) -> {
+            for (int i = 0; i < px.length; i++) px[i] = 0xFF000000 | (grey[i] & 255) * 0x010101;
+            final float[] xs = new float[RoadVision.MAX_LINES * 4];
+            int n = 0;
+            for (RoadVision.Line l : s.lines) if (l.sure()) {
+                float d0 = 8, d1 = h - s.vy;
+                xs[n++] = s.vx + l.x / s.camH * d0; xs[n++] = s.vy + d0;
+                xs[n++] = s.vx + l.x / s.camH * d1; xs[n++] = h;
+            }
+            final int count = n;
+            final boolean ok = s.usable;
+            runOnUiThread(() -> {
+                bmp.setPixels(px, 0, w, 0, 0, w, h);
+                p.setStrokeWidth(2);
+                p.setColor(ok ? 0xFF2ECC71 : 0xFFF2B632);
+                cv.drawLines(xs, 0, count, p);
+                iv.invalidate();
+            });
+        };
+        dismissSheet();
+        final android.os.Handler hd = new android.os.Handler(getMainLooper());
+        final Runnable tell = new Runnable() {
+            @Override public void run() {
+                note.setText(!rc.problem().isEmpty() ? rc.problem() : rc.live() ? "Lanes found. The home screen will draw this road"
+                        : "The road should be upright and fill the lower half. Lanes are found while driving on a marked road");
+                hd.postDelayed(this, 700);
+            }
+        };
+        sheet = new TeslaDialog(this).setTitle("Check camera").setView(body).setNegativeButton("Close", null).show();
+        sheet.setOnDismissListener(d -> { hd.removeCallbacks(tell); rc.stop(); });
+        camCheck = rc;
+        rc.start();
+        hd.postDelayed(tell, 1500);
+    }
+    private RoadCamera camCheck;
+
+    @Override protected void onPause() {
+        if (camCheck != null) { camCheck.stop(); camCheck = null; dismissSheet(); }
+        super.onPause();
     }
 
     private void iosChoice(String title, String[] items, int selected, ChoiceAction onPick) {

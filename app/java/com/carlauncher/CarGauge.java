@@ -53,7 +53,9 @@ final class CarGauge {
     private final Path roadPath = new Path();
     private final Path carPath = new Path();
     // Perspective camera behind and above the car (metres -> pixels)
-    private static final float CAM_BACK = 8f, NEAR = -4.5f, FAR = 170f, CAR_W = 1.74f;
+    private float near = -4.5f; // road shown behind the rear wheels
+    private static final float FAR = 170f, CAR_W = 1.74f;
+    private float camBack = 8f; // metres from the eye to the car: further back when a rear camera sees what is behind
     private float camF, camH, camX, horizonY;
     private float[] ptR = new float[64], ptA = new float[64];
     // Car pose smoothed between 1 Hz GPS fixes; shared with the map pane
@@ -72,6 +74,19 @@ final class CarGauge {
     private float shownSpeedKmh;
     private long lastDrawMs;
     private float roadPhase;
+    // The road as the camera sees it, eased between pictures
+    private RoadCamera camera;
+    private final RoadCamera.View seen = new RoadCamera.View();
+    private final float[] otherX = new float[RoadVision.MAX_CARS], otherZ = new float[RoadVision.MAX_CARS];
+    private final boolean[] hadCar = new boolean[RoadVision.MAX_CARS];
+    private float seenBend, seenLeft, seenRight;
+    private boolean real; // the live surroundings of a 360 camera in place of the drawn road
+    private final RectF realTo = new RectF();
+    private float baseHalf = 3.6f, baseLane = 1.7f; // the map road: half its width, and its middle right of the car
+    private float moreL, moreR, liveS, lostS;       // seconds of proof for further lanes, of good and of missing pictures
+    private boolean laneL, laneR;
+    private static final float EYE = 3.6f;          // the camera looks from the nose, the drawn car starts at its rear wheels
+    private boolean seeing;
     private float smoothHeadingDeg;
     private boolean headingInit;
     private float lastTrendSpeed = -1f, speedTrend, lastTrendMs;
@@ -93,6 +108,7 @@ final class CarGauge {
     boolean inWarning() { return introStart > 0 && System.currentTimeMillis() - introStart < WARNING_MS; }
 
     void release() {}
+    void setCamera(RoadCamera cam) { camera = cam; }
 
     double shownLat() { return shownLat; }
     double shownLon() { return shownLon; }
@@ -304,10 +320,17 @@ final class CarGauge {
         float laneTop = roadLabelY + dp(8);
         float laneBot = statsTop - dp(10);
         updatePose(trip, bearingDeg, driving ? frameDt : 1f); // parked frames are rare: settle at once
+        readCamera(driving ? frameDt : 1f, speedKmh, "R".equals(gear), routeActive);
         drawRoadScene(cv, r, cx, laneTop, laneBot, night, overspeed, routeActive, redCol, blueCol, panelBg, speedKmh > 1.5f && !"R".equals(gear) && !RouteClient.wrongWay()); // blue way only while moving, and never away from the destination
-        float carBase = horizonY + camF * camH / CAM_BACK;
+        float carBase = horizonY + camF * camH / camBack;
         boolean braking = speedTrend < -1.5f || !driving;
-        drawSwiftRear(cv, cx, carBase, camF * CAR_W / CAM_BACK, night, braking, "R".equals(gear), redCol);
+        drawSwiftRear(cv, real ? camX : cx, carBase, camF * CAR_W / camBack, night, braking, "R".equals(gear), redCol);
+        if (seeing && !real) {
+            cv.save();
+            cv.clipRect(r.left, laneTop, r.right - dp(1), laneBot);
+            drawBehind(cv, night, frameDt);
+            cv.restore();
+        }
 
         // Centered startup CHECK telltale lights
         if (inWarning()) {
@@ -554,7 +577,7 @@ final class CarGauge {
                 left -= len;
             }
             if (left > -1e5f) continue; // beyond the known road
-            float z = a + CAM_BACK;
+            float z = a + camBack;
             if (z > 3.2f) drawOther(cv, camX + camF * r / z, horizonY + camF * camH / z, camF / z, carType[lane][pick], night, lane == 1 && sideOncoming);
         }
     }
@@ -592,6 +615,158 @@ final class CarGauge {
         }
     }
 
+    /**
+     * The road keeps the size it has on the map. The camera only gives its bend, further lanes once they are
+     * proven for some seconds, and the vehicles, each put into the lane it was seen in.
+     */
+    private void readCamera(float dt, float kmh, boolean reverse, boolean routeActive) {
+        dt = Math.min(dt, 0.3f);
+        boolean live = camera != null && camera.live();
+        liveS = live ? liveS + dt : 0f;
+        lostS = live ? 0f : lostS + dt;
+        boolean now = camera != null && !reverse && (seeing ? lostS < 4f : liveS > 1.5f);
+        if (now && routeActive && snap != null) { // a turn of the route is clearer on the map road
+            int n = loadWay(RoadMapClient.roads(), 0f);
+            for (int i = 0; i < n && ptA[i] < 60f; i++) if (Math.abs(ptR[i]) > (seeing ? 12f : 9f)) { now = false; break; }
+        }
+        if (snap != null) {
+            baseHalf = halfWidth(snap.road);
+            baseLane = baseHalf * (snap.road.rank >= 2 ? 0.48f : 0.25f);
+        } else {
+            baseHalf = 3.6f;
+            baseLane = 1.7f;
+        }
+        if (!now) { seeing = false; return; }
+        lastKmh = kmh;
+        if (!seeing) { // starts from the map road, so nothing jumps
+            seenBend = 0f;
+            seenLeft = baseLane - baseHalf;
+            seenRight = baseLane + baseHalf;
+            moreL = moreR = 0f;
+            laneL = laneR = false;
+            java.util.Arrays.fill(hadCar, false);
+        }
+        seeing = true;
+        float l = -99f, r = 99f;
+        boolean l2 = false, r3 = false;
+        if (live) {
+            camera.read(seen);
+            for (int i = 0; i < seen.x.length; i++) if (seen.on[i]) {
+                if (seen.x[i] < 0 && seen.x[i] > l) l = seen.x[i];
+                if (seen.x[i] >= 0 && seen.x[i] < r) r = seen.x[i];
+            }
+            if (l < -3.2f) l = r < 3.2f ? r - SEEN_LANE : -SEEN_LANE / 2f;
+            for (int i = 0; i < seen.x.length; i++) if (seen.on[i]) {
+                if (Math.abs(seen.x[i] - (l - SEEN_LANE)) < 1f) l2 = true;
+                if (Math.abs(seen.x[i] - (l + 3f * SEEN_LANE)) < 1f) r3 = true;
+            }
+        }
+        seenBend += ((live ? Math.max(-0.003f, Math.min(0.003f, seen.bend)) : 0f) - seenBend) * Math.min(1f, dt * 1.6f);
+        float wide = Math.max(3.2f, baseLane * 2f), k = Math.min(1f, dt * 5f);
+        float shift = l > -50f ? (l + SEEN_LANE / 2f) : 0f; // where the middle of our lane is
+        for (int i = 0; i < otherX.length; i++) {
+            boolean on = live && seen.carOn[i];
+            if (on) {
+                float x = seen.carX[i] - shift;
+                int lane = Math.round(x / SEEN_LANE);
+                if (lane == -1) l2 = true;
+                if (lane == 2) r3 = true;
+                if (lane < (laneL ? -1 : 0) || lane > (laneR ? 2 : 1)) on = false; // off our road
+                else {
+                    x = lane * wide + (x - lane * SEEN_LANE) * 0.6f;
+                    float z = seen.carZ[i] + EYE;
+                    otherX[i] = hadCar[i] ? otherX[i] + (x - otherX[i]) * k : x;
+                    otherZ[i] = hadCar[i] ? otherZ[i] + (z - otherZ[i]) * k : z;
+                }
+            }
+            hadCar[i] = on;
+        }
+        moreL = Math.max(0f, Math.min(8f, moreL + (l2 ? dt : -dt * 0.4f)));
+        moreR = Math.max(0f, Math.min(8f, moreR + (r3 ? dt : -dt * 0.4f)));
+        laneL = laneL ? moreL > 0f : moreL > 3f;
+        laneR = laneR ? moreR > 0f : moreR > 3f;
+        float slow = Math.min(1f, dt * 1.5f);
+        seenLeft += (baseLane - baseHalf - (laneL ? wide : 0f) - seenLeft) * slow;
+        seenRight += (baseLane + baseHalf + (laneR ? wide : 0f) - seenRight) * slow;
+    }
+    private static final float SEEN_LANE = 3.5f;
+
+    /** Loads a line that keeps x metres right of the car, following the bend the camera sees. */
+    private int bendLine(float x, float from) {
+        int n = 0;
+        for (float a = from; n < 16; a += a < 40f ? 8f : 16f) {
+            ptR[n] = x + (a > 0 ? seenBend * Math.min(a, 70f) * Math.min(a, 70f) + (a > 70f ? 2f * seenBend * 70f * (a - 70f) : 0f) : 0f);
+            ptA[n++] = a;
+        }
+        return n;
+    }
+
+    private void dashes(Canvas cv, float x) {
+        int n = bendLine(x, -14f);
+        roadPath.reset();
+        float run = -14f;
+        for (int s = 0; s < n - 1 && ptA[s] < 110f; s++) {
+            float len = ptA[s + 1] - ptA[s];
+            for (float d = (float) Math.floor((run + roadPhase) / 7.5f) * 7.5f - roadPhase; d < run + len; d += 7.5f) {
+                float t0 = Math.max(0f, (d - run) / len), t1 = Math.min(1f, (d + 3f - run) / len);
+                if (t1 > t0) quad(s, t0, t1, 0.09f);
+            }
+            run += len;
+        }
+        cv.drawPath(roadPath, paint);
+    }
+
+    /** The road, its lines and the vehicles on it as measured by the camera, in the same style as the map road. */
+    private void drawSeenRoad(Canvas cv, int edge, int asphalt, boolean night, boolean showWay, float top, float h) {
+        float mid = (seenLeft + seenRight) / 2f, half = (seenRight - seenLeft) / 2f;
+        int n = bendLine(mid, -14f);
+        roadPath.reset();
+        ribbon(n, half + 0.22f);
+        paint.setColor(edge);
+        cv.drawPath(roadPath, paint);
+        roadPath.reset();
+        ribbon(n, half);
+        paint.setColor(asphalt);
+        cv.drawPath(roadPath, paint);
+        paint.setColor(night ? 0xFFD5D8DF : 0xFFFFFFFF);
+        if (half > 2.5f) dashes(cv, baseLane);
+        if (laneL) dashes(cv, baseLane - baseHalf);
+        if (laneR) dashes(cv, baseLane + baseHalf);
+        if (showWay) drawWay(cv, bendLine(0f, NOSE_M), top, h);
+        for (float last = Float.MAX_VALUE;;) { // far ones first
+            int pick = -1;
+            for (int i = 0; i < otherX.length; i++) if (hadCar[i] && otherZ[i] < last && (pick < 0 || otherZ[i] > otherZ[pick])) pick = i;
+            if (pick < 0) break;
+            last = otherZ[pick];
+            float a = Math.max(2.5f, last), z = a + camBack, x = otherX[pick] + seenBend * a * a;
+            boolean facing = lastKmh / 3.6f + seen.carV[pick] < -3f;
+            drawOther(cv, camX + camF * x / z, horizonY + camF * camH / z, camF / z, seen.carW[pick] > 2.35f ? 1 : 0, night, facing);
+        }
+    }
+    private float lastKmh;
+    private final float[] behindX = new float[RoadVision.MAX_CARS], behindZ = new float[RoadVision.MAX_CARS];
+    private final boolean[] hadBehind = new boolean[RoadVision.MAX_CARS];
+
+    /** Vehicles the rear camera sees, far ones last because they are nearest to the eye. */
+    private void drawBehind(Canvas cv, boolean night, float dt) {
+        float k = Math.min(1f, dt * 5f);
+        for (int i = 0; i < behindX.length; i++) {
+            if (seen.backOn[i]) {
+                behindX[i] = hadBehind[i] ? behindX[i] + (seen.backX[i] - behindX[i]) * k : seen.backX[i];
+                behindZ[i] = hadBehind[i] ? behindZ[i] + (seen.backZ[i] - behindZ[i]) * k : seen.backZ[i];
+            }
+            hadBehind[i] = seen.backOn[i];
+        }
+        for (float last = -1f;;) {
+            int pick = -1;
+            for (int i = 0; i < behindX.length; i++) if (hadBehind[i] && behindZ[i] > last && (pick < 0 || behindZ[i] < behindZ[pick])) pick = i;
+            if (pick < 0) return;
+            last = behindZ[pick];
+            float z = camBack - last - 3.9f; // measured to its front, drawn at its rear
+            if (z > 4.5f) drawOther(cv, camX + camF * (behindX[pick] * Math.max(3.2f, baseLane * 2f) / SEEN_LANE) / z, horizonY + camF * camH / z, camF / z, seen.backW[pick] > 2.35f ? 1 : 0, night, false);
+        }
+    }
+
     private static float halfWidth(RoadMapClient.RoadSeg seg) {
         return seg.rank >= 3 ? 5.2f : (seg.rank == 2 ? 3.8f : ("service".equals(seg.kind) || "track".equals(seg.kind) ? 1.8f : 2.9f));
     }
@@ -602,8 +777,25 @@ final class CarGauge {
         float carPx = Math.min(dp(96), Math.min(r.width() * 0.27f, h * 0.42f));
         camX = cx;
         horizonY = top;
-        camF = carPx * CAM_BACK / CAR_W;
-        camH = h * 0.86f * CAM_BACK / camF;
+        real = camera != null && camera.realLive();
+        boolean wide = !real && RoadCamera.chosen(c) && Prefs.integer(c, Prefs.ROAD_CAM_REAR, 4) > 0;
+        camBack = wide ? 15f : 8f;
+        near = 3.5f - camBack;
+        if (wide) carPx *= 0.72f;
+        camF = carPx * camBack / CAR_W;
+        camH = h * (wide ? 0.66f : 0.86f) * camBack / camF;
+        if (camera != null && camera.running()) { // the eye of the real view: higher and further back
+            float back = 11f, f = carPx / (wide ? 0.72f : 1f) * 0.72f * back / CAR_W, sky = h * 0.24f, eye = h * 0.58f * back / f;
+            camera.scene(new float[]{Math.round(r.width() - dp(1)), Math.round(h), f, sky, eye, back});
+            if (real) {
+                camBack = back;
+                near = 3.5f - back;
+                camF = f;
+                camH = eye;
+                horizonY = top + sky;
+                camX = r.left + Math.round(r.width() - dp(1)) / 2f;
+            }
+        }
 
         int edge = overspeed ? redCol : (night ? 0xFF8A8D96 : 0xFFA9ACB4);
         int asphalt = overspeed ? (night ? 0xFF2C1719 : 0xFFFBE6E7) : (night ? 0xFF25272D : 0xFFE3E5E9);
@@ -613,7 +805,24 @@ final class CarGauge {
         cv.save();
         cv.clipRect(r.left, top, r.right - dp(1), bot);
         paint.setStyle(Paint.Style.FILL);
-        if (snap != null) {
+        if (real) {
+            realTo.set(r.left, top, r.left + Math.round(r.width() - dp(1)), top + Math.round(h));
+            paint.setColor(0xFF000000);
+            paint.setFilterBitmap(true);
+            camera.drawReal(cv, realTo, paint);
+            if (showWay) {
+                // Follows the road the cameras see, up to the vehicle ahead. Only a turn of the chosen route comes from the map.
+                boolean turn = !seeing && routeActive && snap != null;
+                float want = seeing ? 42f : turn ? 35f : 16f;
+                if (seeing) for (int i = 0; i < otherX.length; i++) if (hadCar[i] && Math.abs(otherX[i]) < 1.3f) want = Math.min(want, otherZ[i] - 2f);
+                realWay += (Math.max(NOSE_M + 2f, want) - realWay) * 0.15f;
+                int n = turn ? loadWay(RoadMapClient.roads(), baseLane) : bendLine(0f, NOSE_M);
+                if (!seeing && !turn) for (int i = 0; i < n; i++) ptR[i] = 0f;
+                drawRealWay(cv, cutAt(n, realWay));
+            }
+        } else if (seeing) {
+            drawSeenRoad(cv, edge, asphalt, night, showWay, top, h);
+        } else if (snap != null) {
             RoadMapClient.RoadSeg active = snap.road;
             // Keep left: the car sits in the left half of two-way roads
             float lane = active.rank >= 2 ? halfWidth(active) * 0.48f : halfWidth(active) * 0.25f;
@@ -628,11 +837,14 @@ final class CarGauge {
             cv.drawPath(roadPath, paint);
             load(active, lane);
             drawActiveRoad(cv, active.lats.length, halfWidth(active), 0f, edge, asphalt, night);
-            if (showWay || trafficLevel > 0 || sideLevel > 0) { // cars stay in view while standing in a jam
+            boolean cars = camera == null || !camera.running(); // with a camera only vehicles it really sees
+            if (showWay || (cars && (trafficLevel > 0 || sideLevel > 0))) { // cars stay in view while standing in a jam
                 int n = loadWay(segs, lane);
                 if (showWay) drawWay(cv, n, top, h);
-                drawTraffic(cv, n, 1, Math.max(2.1f, lane * 2f), night);
-                drawTraffic(cv, n, 0, 0f, night);
+                if (cars) {
+                    drawTraffic(cv, n, 1, Math.max(2.1f, lane * 2f), night);
+                    drawTraffic(cv, n, 0, 0f, night);
+                }
             }
         } else {
             ptR[0] = ptR[1] = 1.7f;
@@ -645,14 +857,15 @@ final class CarGauge {
         }
 
         // Distance melts into the pane
-        String hk = Math.round(top) + "|" + Math.round(bot) + "|" + night;
+        float melt = h * (real ? 0.10f : 0.36f);
+        String hk = Math.round(top) + "|" + Math.round(bot) + "|" + night + real;
         if (horizonFade == null || !hk.equals(horizonFadeKey)) {
             horizonFadeKey = hk;
-            horizonFade = new LinearGradient(0, top + h * 0.05f, 0, top + h * 0.36f, panelBg, panelBg & 0x00FFFFFF, Shader.TileMode.CLAMP);
+            horizonFade = new LinearGradient(0, top + (real ? 0f : h * 0.05f), 0, top + melt, panelBg, panelBg & 0x00FFFFFF, Shader.TileMode.CLAMP);
         }
         paint.setColor(0xFF000000);
         paint.setShader(horizonFade);
-        cv.drawRect(r.left, top, r.right, top + h * 0.36f, paint);
+        cv.drawRect(r.left, top, r.right, top + melt, paint);
         paint.setShader(null);
         cv.restore();
     }
@@ -722,6 +935,31 @@ final class CarGauge {
         paint.setShader(null);
     }
 
+    private float realWay = 16f;
+
+    /** Ends the loaded way at a distance ahead. */
+    private int cutAt(int n, float end) {
+        for (int i = 1; i < n; i++) if (ptA[i] >= end) {
+            float t = (end - ptA[i - 1]) / Math.max(0.01f, ptA[i] - ptA[i - 1]);
+            ptR[i] = ptR[i - 1] + (ptR[i] - ptR[i - 1]) * Math.max(0f, Math.min(1f, t));
+            ptA[i] = Math.max(ptA[i - 1], end);
+            return i + 1;
+        }
+        return n;
+    }
+
+    /** The blue way on the live picture: see-through and melting away at its far end. */
+    private void drawRealWay(Canvas cv, int n) {
+        if (n < 2) return;
+        float far = horizonY + camF * camH / (ptA[n - 1] + camBack), close = horizonY + camF * camH / (NOSE_M + camBack);
+        roadPath.reset();
+        ribbon(n, 0.85f);
+        paint.setColor(0xFF000000);
+        paint.setShader(new LinearGradient(0, far, 0, Math.max(far + 1f, close), new int[]{0x003E7BFF, 0xB03E7BFF, 0xE02F62F0}, new float[]{0f, 0.35f, 1f}, Shader.TileMode.CLAMP));
+        cv.drawPath(roadPath, paint);
+        paint.setShader(null);
+    }
+
     private void drawActiveRoad(Canvas cv, int n, float half, float phase, int edge, int asphalt, boolean night) {
         roadPath.reset();
         ribbon(n, half + 0.22f);
@@ -739,7 +977,7 @@ final class CarGauge {
             float dr = ptR[i + 1] - ptR[i], da = ptA[i + 1] - ptA[i];
             float len = (float) Math.hypot(dr, da);
             if (len < 0.01f) continue;
-            if (Math.max(ptA[i], ptA[i + 1]) > NEAR && Math.min(ptA[i], ptA[i + 1]) < 110f) {
+            if (Math.max(ptA[i], ptA[i + 1]) > near && Math.min(ptA[i], ptA[i + 1]) < 110f) {
                 for (float d = (float) Math.floor(run / 7.5f) * 7.5f; d < run + len; d += 7.5f) {
                     float t0 = Math.max(0f, (d - run) / len), t1 = Math.min(1f, (d + 3f - run) / len);
                     if (t1 > t0) quad(i, t0, t1, 0.09f);
@@ -771,13 +1009,13 @@ final class CarGauge {
             minA = Math.min(minA, ahead); maxA = Math.max(maxA, ahead);
             minR = Math.min(minR, right); maxR = Math.max(maxR, right);
         }
-        return maxA > NEAR && minA < FAR && maxR > -130f && minR < 130f;
+        return maxA > near && minA < FAR && maxR > -130f && minR < 130f;
     }
 
     /** Adds the loaded polyline to roadPath as a projected strip with mitred corners. */
     private void ribbon(int n, float half) {
         for (int i = 0; i < n - 1; i++) {
-            if (Math.max(ptA[i], ptA[i + 1]) > NEAR && Math.min(ptA[i], ptA[i + 1]) < FAR) quad(i, 0f, 1f, half, n);
+            if (Math.max(ptA[i], ptA[i + 1]) > near && Math.min(ptA[i], ptA[i + 1]) < FAR) quad(i, 0f, 1f, half, n);
         }
     }
 
@@ -792,7 +1030,7 @@ final class CarGauge {
         float a0 = ptA[i], a1 = ptA[i + 1], r0 = ptR[i], r1 = ptR[i + 1];
         float da = a1 - a0;
         if (Math.abs(da) > 1e-4f) {
-            float tn = (NEAR - a0) / da, tf = (FAR - a0) / da;
+            float tn = (near - a0) / da, tf = (FAR - a0) / da;
             t0 = Math.max(t0, Math.min(tn, tf));
             t1 = Math.min(t1, Math.max(tn, tf));
         }
@@ -830,7 +1068,7 @@ final class CarGauge {
     }
 
     private void point(float right, float ahead, boolean move) {
-        float z = Math.max(1.5f, ahead + CAM_BACK);
+        float z = Math.max(1.5f, ahead + camBack);
         float x = camX + camF * right / z, y = horizonY + camF * camH / z;
         if (move) roadPath.moveTo(x, y); else roadPath.lineTo(x, y);
     }

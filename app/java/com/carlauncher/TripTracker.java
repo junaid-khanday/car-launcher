@@ -99,7 +99,7 @@ final class TripTracker implements LocationListener {
         boolean moving = speedKmh() >= 1f;
         if (moving) idleRunMs = 0;
         float rate = 0f;
-        if (!moving && !simRunning && dt > 0 && dt <= 15_000 && Prefs.bool(appCtx, Prefs.IDLE_FUEL, true)) {
+        if (!moving && !simRunning && dt > 0 && dt <= 15_000 && Prefs.bool(appCtx, Prefs.IDLE_FUEL, false)) {
             ObdClient.Snapshot s = obdFresh() ? ObdClient.snapshot() : null;
             if (s != null && !Float.isNaN(s.rpm)) { // the car says whether its engine runs, and often how much it burns
                 boolean tankSensor = !Float.isNaN(s.fuelPct) && s.fuelPct >= 0f;

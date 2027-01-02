@@ -23,7 +23,10 @@ D:\car-launcher\app\java\com\carlauncher\NavVoice.java
 D:\car-launcher\app\java\com\carlauncher\ObdClient.java
 D:\car-launcher\app\java\com\carlauncher\OdoEditorActivity.java
 D:\car-launcher\app\java\com\carlauncher\Prefs.java
+D:\car-launcher\app\java\com\carlauncher\RealView.java
+D:\car-launcher\app\java\com\carlauncher\RoadCamera.java
 D:\car-launcher\app\java\com\carlauncher\RoadMapClient.java
+D:\car-launcher\app\java\com\carlauncher\RoadVision.java
 D:\car-launcher\app\java\com\carlauncher\RouteClient.java
 D:\car-launcher\app\java\com\carlauncher\SectionIcon.java
 D:\car-launcher\app\java\com\carlauncher\SettingsActivity.java

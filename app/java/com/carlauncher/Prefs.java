@@ -44,6 +44,8 @@ final class Prefs {
     // Car home feature settings
     static final String CAR_IMAGE = "car_image";        // path to chosen photo inside filesDir
     static final String CAR_MODEL = "car_model";        // preset id e.g. swift
+    static final String CAR_COLOR = "car_color", CAR_SHAPE = "car_shape", CAR_ROOF = "car_roof"; // look of the home-screen car
+    static final String CAR_PLATE = "car_plate", CAR_PLATE_STYLE = "car_plate_style";
     static final String CAR_NAME = "car_name";          // custom display name
     static final String CAR_MILEAGE = "car_mileage";    // km/l (display/reference)
     static final String CAR_MAX_SPEED = "car_max_speed"; // km/h dial/gear reference
@@ -56,6 +58,8 @@ final class Prefs {
     static final String VOICE_WAIT = "voice_wait";      // seconds
     static final String VOICE_EVERY = "voice_every";
     static final String VOICE_MSG = "voice_msg";        // custom TTS greeting text
+    static final String TRAFFIC = "traffic_view";       // simulated cars in the driving view
+    static final String NAV_VOICE = "nav_voice";        // spoken turn directions
     static final String GEAR_VOICE = "gear_voice";      // gear shift voice announcements
     static final String OPEN_AT_START = "open_at_start";
     static final String OBD_PLUG = "obd_plug";          // "wifi:<ip>" or "bt:<mac>"
@@ -81,6 +85,7 @@ final class Prefs {
     static final String HOME_PROMPT_SKIP = "home_prompt_skip";
     static final String WX_ENV = "wx_env";
     static final String AUTO_SPEED_LIMIT = "auto_speed_limit";
+    static final String SPEED_LIMIT_ON = "speed_limit_on"; // home-screen sign tap: warnings on/off
     static final String ROAD_SPEED_LIMIT = "road_speed_limit";
     static final String ROAD_NAME = "road_name";
     static final String CRASH = "crash";
@@ -112,7 +117,13 @@ final class Prefs {
         return tank;
     }
 
+    /** Limit used for warnings: 0 when unknown or switched off from the home screen. */
     static int effectiveSpeedLimit(Context c) {
+        return bool(c, SPEED_LIMIT_ON, true) ? knownSpeedLimit(c) : 0;
+    }
+
+    /** Limit of the current road (or the manual one), regardless of the on/off switch. */
+    static int knownSpeedLimit(Context c) {
         if (bool(c, AUTO_SPEED_LIMIT, true)) {
             int road = integer(c, ROAD_SPEED_LIMIT, 0);
             if (road > 0) return road;

@@ -24,24 +24,12 @@ public final class AppPickerActivity extends Activity {
         final int slot = getIntent().getIntExtra("slot", -1);
         final boolean isButton = getIntent().getBooleanExtra("button", false);
 
-        ScrollView sv = new ScrollView(this);
-        sv.setFillViewport(true);
-        sv.setBackgroundColor(pal.bg);
-
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) dp(12);
-        outer.setPadding(pad, pad, pad, pad);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pal.cardBg(this, 14));
-        card.setClipToOutline(true);
-
         String title = "Assign " + (isButton
                 ? (slot >= 0 && slot < Shortcuts.BUTTON_COUNT ? Shortcuts.BUTTON_NAMES[slot] : "button")
                 : (slot >= 0 && slot < Apps.SLOT_COUNT ? Apps.SLOT_NAMES[slot] : "tile"));
-        card.addView(pal.header(this, title, v -> finish()));
+        LinearLayout outer = pal.screen(this, title);
+        LinearLayout card = pal.newCard(this);
+        outer.addView(card);
 
         final List<String> labels = new ArrayList<>();
         final List<String> subs = new ArrayList<>();
@@ -65,40 +53,23 @@ public final class AppPickerActivity extends Activity {
 
         for (int i = 0; i < labels.size(); i++) {
             final String chosen = ids.get(i);
-            card.addView(pal.dividerLine(this));
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding((int) dp(22), (int) dp(13), (int) dp(22), (int) dp(13));
-            row.setOnClickListener(v -> {
+            LinearLayout row = pal.row(this, labels.get(i), subs.get(i), "", v -> {
                 setResult(RESULT_OK, new Intent().putExtra("id", chosen));
                 finish();
             });
 
-            TextView t = new TextView(this);
-            t.setText(labels.get(i));
-            t.setTextSize(16);
-            t.setTextColor(pal.fg);
-            t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-            row.addView(t);
-
-            TextView s = new TextView(this);
-            s.setText(subs.get(i));
-            s.setTextSize(12);
-            s.setTextColor(pal.sub);
-            row.addView(s);
-            card.addView(row);
+            LinearLayout line = new LinearLayout(this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            int appIndex = i - (labels.size() - apps.size());
+            android.widget.ImageView icon = new android.widget.ImageView(this);
+            if (appIndex >= 0) icon.setImageDrawable(apps.get(appIndex).icon(getPackageManager()));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams((int) dp(36), (int) dp(36));
+            ilp.leftMargin = (int) dp(16);
+            line.addView(icon, ilp);
+            if (appIndex < 0) icon.setVisibility(View.GONE);
+            line.addView(row, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            pal.addRow(card, line);
         }
 
-        outer.addView(card);
-        sv.addView(outer);
-        setContentView(sv);
-
-        if (Prefs.bool(this, Prefs.IMMERSIVE, true)) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
-        }
     }
 }

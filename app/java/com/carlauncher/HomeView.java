@@ -22,7 +22,6 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.PopupMenu;
 import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
@@ -33,9 +32,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Clean Canvas car dashboard UI matching a warm dark/light 3-column automotive layout
- * (dot-matrix car/speed/clock gauge, Map + Work/Home, AQI + Weather, Parking timer / Fuel station,
- * Media controls, Mute bar, and 3x2 quick icons grid). Adapts cleanly to upright screens.
+ * Tesla-style cockpit drawn on one Canvas: live driving pane on the left, a full-bleed live map
+ * on the right with search / shortcuts / media / weather floating over it, and a bottom dock.
+ * Adapts to upright screens.
  */
 final class HomeView extends View {
     interface Actions {
@@ -71,16 +70,19 @@ final class HomeView extends View {
 
     private static final int HIT_GAUGE = 1,
             HIT_MAP = 10, HIT_WORK = 11, HIT_HOME = 12,
+            HIT_MAP_SEARCH = 13, HIT_MAP_MODE = 14, HIT_MAP_ZOOM_IN = 15, HIT_MAP_ZOOM_OUT = 16, HIT_ROUTE_END = 17, HIT_ROUTE_VOICE = 18,
             HIT_DATETIME = 19, HIT_AQI_WX = 20,
             HIT_UTIL_TOP = 30, HIT_UTIL_BOT = 31,
             HIT_MEDIA_CARD = 40, HIT_MEDIA_PREV = 41, HIT_MEDIA_PLAY = 42, HIT_MEDIA_NEXT = 43,
             HIT_MEDIA_VIDEO = 44,
             HIT_MUTE = 50, HIT_GEAR_VOICE = 51,
-            HIT_ICON_BASE = 60, // 0..5 -> 60..65
+            HIT_ICON_BASE = 60, // 0..5 -> 60..65 (Videos, Music, Radio, BT, Theme, All apps)
+            HIT_DOCK_SETTINGS = 70, HIT_DOCK_MAPS = 71,
             HIT_DRAWER_CAR = 80, HIT_DRAWER_ENGINE = 81, HIT_DRAWER_SETTINGS = 82,
             HIT_DRAWER_HOME = 83, HIT_DRAWER_CLOSE = 84, HIT_DRAWER_APP = 85;
 
     private static final int QUICK_COUNT = 6; // Videos, Music, Radio, Bluetooth, Light/Dark, All apps
+    private static final int DOCK_COUNT = 9;  // Settings, Maps, Videos, Music, Radio, BT, Theme, Mute, All apps
 
     private final Context c;
     private final Actions actions;
@@ -89,6 +91,7 @@ final class HomeView extends View {
     final VehicleBridge vehicle;
     private final WeatherClient weather;
     private final CarGauge gauge;
+    private final MapPane map;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -107,6 +110,15 @@ final class HomeView extends View {
     private final RectF gaugeRect = new RectF();
     private final RectF mapCardRect = new RectF();
     private final RectF mapTopRect = new RectF();
+    private final RectF mapSearchRect = new RectF();
+    private final RectF mapModeRect = new RectF();
+    private final RectF mapInRect = new RectF();
+    private final RectF mapOutRect = new RectF();
+    private final RectF videoCardRect = new RectF();
+    private Shader mapTopFade;
+    private String mapTopFadeKey = "";
+    private boolean mapDragging;
+    private float dragX, dragY;
     private final RectF workRect = new RectF();
     private final RectF homeRect = new RectF();
     private final RectF dateTimeCardRect = new RectF();
@@ -119,6 +131,9 @@ final class HomeView extends View {
     private final RectF[] mediaBtnRects = new RectF[3];
     private final RectF muteRect = new RectF();
     private final RectF iconsCardRect = new RectF();
+    private final RectF dockRect = new RectF();
+    private final RectF dockSettingsRect = new RectF();
+    private final RectF dockMapsRect = new RectF();
     private final RectF[] iconRects = new RectF[QUICK_COUNT];
 
     // Overlay rects (All Apps drawer)
@@ -159,6 +174,10 @@ final class HomeView extends View {
     }
     private int pressed = -1;
     private int longPressTarget = -1;
+    private final int minFrameMs; // 1 GB units get fewer frames so music and GPS keep their share
+    private float drawMs = 20f; // average time one frame takes to record
+    private final RectF routeEndRect = new RectF(), routeVoiceRect = new RectF();
+    private String pickKey, pickTitle; // set while the next map tap chooses Home / Work
     private float touchX, downY;
     private boolean scrolling;
 
@@ -180,9 +199,15 @@ final class HomeView extends View {
             } else {
                 maybeFetchWeather(false);
             }
+            if (trip.hasCoords() && Prefs.internetAvailable(c)) {
+                RouteClient.update(c, trip.latitude(), trip.longitude(), trip.speedKmh(), trip.bearingDeg(), err -> invalidate());
+            }
+            if (trip.hasCoords()) {
+                RoadMapClient.maybeRefresh(c, trip.latitude(), trip.longitude(), trip.bearingDeg(), trip.speedKmh(), () -> postInvalidate());
+            }
             invalidate();
-            // Save CPU/battery on low-power head units: 33ms intro, 1s driving, 10s parked idle
-            long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f ? 1000 : 10000);
+            // Save CPU/battery on low-power head units: 33ms intro, 7-15fps driving depending on how fast this unit draws, 10s parked idle
+            long delay = gauge.inIntro() ? 33 : (trip.speedKmh() > 2f || trip.displaySpeedKmh() > 0.5f ? Math.max(minFrameMs, Math.min(140, Math.round(drawMs * 5f))) : 10000);
             handler.postDelayed(this, delay);
         }
     };
@@ -196,6 +221,8 @@ final class HomeView extends View {
             if (t == HIT_GAUGE) {
                 actions.openOdoEditor();
             } else if (t == HIT_MAP) {
+                showMapPointOptions(touchX, downY);
+            } else if (t == HIT_MAP_SEARCH) {
                 Intent m = Shortcuts.maps(c);
                 if (m != null) actions.launch(m);
             } else if (t == HIT_MEDIA_CARD) {
@@ -215,7 +242,11 @@ final class HomeView extends View {
         this.actions = actions;
         this.media = media;
         this.trip = trip;
+        android.app.ActivityManager.MemoryInfo mem = new android.app.ActivityManager.MemoryInfo();
+        ((android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(mem);
+        this.minFrameMs = mem.totalMem < 1600L * 1024 * 1024 ? 90 : 66;
         this.gauge = new CarGauge(c);
+        this.map = new MapPane(c);
         this.vehicle = new VehicleBridge(c, new VehicleBridge.Listener() {
             @Override public void onVehicleState() { updateDayNight(); invalidate(); }
             @Override public void onSteeringKey(int keyCode) {
@@ -359,8 +390,10 @@ final class HomeView extends View {
     private float dp(float v) { return v * c.getResources().getDisplayMetrics().density; }
 
     @Override protected void onDraw(Canvas canvas) {
+        long t0 = System.nanoTime();
         try {
             drawInternal(canvas);
+            drawMs += ((System.nanoTime() - t0) / 1e6f - drawMs) * 0.1f;
         } catch (Throwable t) {
             android.util.Log.e("CarLauncher", "onDraw failed", t);
         }
@@ -370,82 +403,557 @@ final class HomeView extends View {
         int w = getWidth(), h = getHeight();
         if (w < 10 || h < 10) return;
 
-        // iOS system palette (dark / light)
-        int bg       = col(0xFFF2F2F7, 0xFF000000);
-        int card     = col(0xFFFFFFFF, 0xFF1C1C1E);
-        int pressBg  = col(0xFFE5E5EA, 0xFF2C2C2E);
-        int divider  = col(0xFFC6C6C8, 0xFF38383A);
-        int fg       = col(0xFF000000, 0xFFFFFFFF);
-        int sub      = col(0xFF6E6E73, 0xFF8E8E93);
-        int accent   = col(0xFF007AFF, 0xFF0A84FF);
+        // Pure Tesla monochrome palette (obsidian dark / pearl white light)
+        int bg       = col(0xFFF1F2F5, 0xFF101114);
+        int card     = col(0xFFFFFFFF, 0xFF1B1D22);
+        int pressBg  = col(0xFFE7E9EE, 0xFF2B2E36);
+        int divider  = col(0xFFE4E6EB, 0xFF2B2D34);
+        int fg       = col(0xFF171A20, 0xFFFFFFFF);
+        int sub      = col(0xFF5F636B, 0xFF9499A5);
+        int accent   = 0xFF3E6AE1; // Tesla Blue
         int litDot   = col(0xFFFF9500, 0xFFFF9F0A);
         int unlitDot = col(0xFFD1D1D6, 0xFF3A3A3C);
-        int warn     = col(0xFFFF3B30, 0xFFFF453A);
+        int warn     = 0xFFE82127; // Tesla Red
 
         cv.drawColor(bg);
 
         float pad = dp(12);
         float gap = dp(10);
+        float dockH = dp(60);
         boolean portrait = h > w * 1.15f;
 
         if (portrait) {
-            float colW = (w - pad * 2 - gap) / 2f;
-            float leftX = pad, rightX = pad + colW + gap;
-            float topH = (h - pad * 2 - gap) * 0.62f;
-            float botY = pad + topH + gap;
-            float botH = h - pad - botY;
-
-            // Top-left: Gauge card
-            gaugeRect.set(leftX, pad, leftX + colW, pad + topH);
+            float bodyH = h - dockH;
+            float topH = (bodyH - pad * 2 - gap) * 0.56f;
+            gaugeRect.set(0, 0, w, topH);
             drawGauge(cv, card, divider, fg, sub, accent, litDot, unlitDot, warn);
-
-            // Top-right: Map + Weather + Utility
-            drawMiddleColumn(cv, rightX, pad, colW, topH, gap, card, pressBg, divider, fg, sub, accent, warn);
-
-            // Bottom-left: 3x2 Icons
-            iconsCardRect.set(leftX, botY, leftX + colW, botY + botH);
-            drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
-
-            // Bottom-right: Media + Mute
-            float muteH = Math.max(dp(58), botH * 0.28f);
-            mediaCardRect.set(rightX, botY, rightX + colW, botY + botH - muteH - gap);
-            muteRect.set(rightX, mediaCardRect.bottom + gap, rightX + colW, botY + botH);
-            drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
-            drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
+            drawTeslaRightWorkspace(cv, 0, topH, w, bodyH - topH, gap, card, pressBg, divider, fg, sub, accent, warn);
+            dockRect.set(0, bodyH, w, h);
+            drawTeslaDock(cv, dockRect, bg, card, pressBg, divider, fg, sub, accent, warn);
         } else {
-            // Wide 3-column layout matching 1-home.png / 2-driving.png / 3-light.png / 5-no-fuel-log.png
-            float availW = w - pad * 2 - gap * 2;
-            float leftW   = availW * 0.2925f;
-            float centerW = availW * 0.415f;
-            float rightW  = availW - leftW - centerW;
+            // Classic Tesla Split Cockpit: left live driving pane + right workspace + bottom dock
+            float bodyH = h - dockH;
+            float leftW = Math.round(w * 0.35f);
+            float rightX = leftW;
+            float rightW = w - rightX;
 
-            float x1 = pad;
-            float x2 = x1 + leftW + gap;
-            float x3 = x2 + centerW + gap;
-            float colH = h - pad * 2;
-
-            // Column 1: Map/Work/Home + AQI/Weather + Utility rows
-            drawMiddleColumn(cv, x1, pad, leftW, colH, gap, card, pressBg, divider, fg, sub, accent, warn);
-
-            // Column 2 (Center): Gauge + Car/Speed + Clock + Stats
-            gaugeRect.set(x2, pad, x2 + centerW, pad + colH);
+            // Left: seamless Tesla driving visualization pane
+            gaugeRect.set(0, 0, leftW, bodyH);
             drawGauge(cv, card, divider, fg, sub, accent, litDot, unlitDot, warn);
 
-            // Column 3: Media + Mute + 3x2 Quick Icons
-            float mediaH = (colH - gap * 2) * 0.40f;
-            float muteH  = (colH - gap * 2) * 0.16f;
+            // Right: live map with everything else floating on it
+            drawTeslaRightWorkspace(cv, rightX, 0, rightW, bodyH, gap, card, pressBg, divider, fg, sub, accent, warn);
 
-            mediaCardRect.set(x3, pad, x3 + rightW, pad + mediaH);
-            muteRect.set(x3, mediaCardRect.bottom + gap, x3 + rightW, mediaCardRect.bottom + gap + muteH);
-            iconsCardRect.set(x3, muteRect.bottom + gap, x3 + rightW, pad + colH);
-
-            drawMediaCard(cv, mediaCardRect, card, pressBg, fg, sub, accent);
-            drawMuteCard(cv, muteRect, card, pressBg, fg, accent, warn);
-            drawIconsCard(cv, iconsCardRect, card, pressBg, fg, accent);
+            // Full-width Tesla bottom dock bar
+            dockRect.set(0, bodyH, w, h);
+            drawTeslaDock(cv, dockRect, bg, card, pressBg, divider, fg, sub, accent, warn);
         }
 
         if (drawerOpen) {
             drawDrawerOverlay(cv, w, h, bg, card, pressBg, divider, fg, sub, accent);
+        }
+    }
+
+    private void drawTeslaRightWorkspace(Canvas cv, float rx, float ry, float rw, float rh, float gap,
+                                         int card, int pressBg, int divider, int fg, int sub, int accent, int warn) {
+        float pad = dp(12), rad = dp(14);
+        float right = rx + rw, bottom = ry + rh;
+        boolean video = actions.isInCardVideoOpen();
+        card = col(card, 0xFF26282E); // lift floating controls off the dark map
+        pressBg = col(pressBg, 0xFF3A3D45);
+
+        // 1. Live map fills the whole workspace
+        mapCardRect.set(rx, ry, right, bottom);
+        mapTopRect.set(mapCardRect);
+        map.draw(cv, mapCardRect, trip.hasCoords(), gauge.shownLat(), gauge.shownLon(), gauge.headingDeg(), night, sub, accent,
+                mapSearchRect, homeRect, workRect, utilBotRect, mapModeRect, mapInRect, mapOutRect, mediaCardRect, wxCardRect);
+
+        // 2. Status line over a soft fade (clock + date left, AQI + weather right)
+        float statusH = dp(40);
+        dateTimeCardRect.set(rx, ry, rx + rw * 0.5f, ry + statusH);
+        String fk = Math.round(ry) + "|" + night;
+        if (mapTopFade == null || !fk.equals(mapTopFadeKey)) {
+            mapTopFadeKey = fk;
+            int top = col(0xF2FFFFFF, 0xF2101114);
+            mapTopFade = new LinearGradient(0, ry, 0, ry + dp(64), new int[]{top, top, top & 0x00FFFFFF},
+                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFF000000);
+        paint.setShader(mapTopFade);
+        cv.drawRect(rx, ry, right, ry + dp(64), paint);
+        paint.setShader(null);
+
+        long clockMs = System.currentTimeMillis();
+        if (Prefs.bool(c, Prefs.GPS_CLOCK, false) && trip.hasFix() && trip.locationTime() > 0) {
+            clockMs = trip.locationTime();
+        }
+        midNow.setTime(clockMs);
+        String timeStr = (Prefs.bool(c, Prefs.CLOCK_24, true) ? midTime24 : midTime12).format(midNow);
+        String dateLine = midDayFmt.format(midNow) + " · " + midDateFmt.format(midNow);
+        float statusY = ry + dp(26);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(17));
+        text.setColor(pressed == HIT_DATETIME ? accent : fg);
+        cv.drawText(timeStr, rx + dp(16), statusY, text);
+        float dateX = rx + dp(16) + text.measureText(timeStr) + dp(12);
+        text.setTypeface(medFace);
+        text.setTextSize(dp(12));
+        text.setColor(sub);
+        drawEllipsis(cv, dateLine, dateX, statusY, rw * 0.40f);
+
+        String place = (wx.place == null) ? "" : wx.place.trim();
+        String tempChip = (wx.temp.isEmpty() ? "--°" : wx.temp) + (place.isEmpty() ? "" : " · " + place);
+        text.setTextAlign(Paint.Align.RIGHT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(13));
+        text.setColor(fg);
+        drawEllipsisRight(cv, tempChip, right - dp(16), statusY, rw * 0.3f);
+
+        boolean onRoute = RouteClient.active() || RouteClient.loading();
+        // 3. Search pill + Home / Work / Fuel shortcuts
+        float sx = rx + pad, sy = ry + dp(48);
+        float searchW = Math.min(dp(276), rw - pad * 3 - dp(44)), searchH = dp(46);
+        mapSearchRect.set(sx, sy, sx + searchW, sy + searchH);
+        routeEndRect.setEmpty();
+        routeVoiceRect.setEmpty();
+        if (onRoute) {
+            mapSearchRect.bottom = sy + dp(94);
+            drawRouteCard(cv, mapSearchRect, rad, pressed == HIT_MAP_SEARCH ? pressBg : card, pressBg, fg, sub, accent);
+        } else {
+        drawFloating(cv, mapSearchRect, searchH / 2f, pressed == HIT_MAP_SEARCH ? pressBg : card);
+        float mgx = sx + dp(24), mgy = mapSearchRect.centerY() - dp(1);
+        stroke.setColor(fg);
+        stroke.setStrokeWidth(dp(2));
+        cv.drawCircle(mgx, mgy, dp(6), stroke);
+        cv.drawLine(mgx + dp(4.5f), mgy + dp(4.5f), mgx + dp(9), mgy + dp(9), stroke);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(16));
+        text.setColor(fg);
+        cv.drawText(pickKey != null ? "Tap the map to set" : "Navigate", sx + dp(44), mapSearchRect.centerY() + dp(6), text);
+        drawNavArrow(cv, mapSearchRect.right - dp(24), mapSearchRect.centerY(), dp(18), accent);
+        }
+
+        float chipGap = dp(8), chipW = (searchW - chipGap * 2) / 3f, chipH = dp(40), chipY = mapSearchRect.bottom + chipGap;
+        homeRect.set(sx, chipY, sx + chipW, chipY + chipH);
+        workRect.set(homeRect.right + chipGap, chipY, homeRect.right + chipGap + chipW, chipY + chipH);
+        utilBotRect.set(workRect.right + chipGap, chipY, mapSearchRect.right, chipY + chipH);
+        utilCardRect.set(utilBotRect);
+        utilTopRect.setEmpty();
+        if (onRoute) {
+            homeRect.setEmpty();
+            workRect.setEmpty();
+            utilBotRect.setEmpty();
+        } else {
+        drawShortcutChip(cv, homeRect, "Home", 0, pressed == HIT_HOME ? pressBg : card, fg, accent);
+        drawShortcutChip(cv, workRect, "Work", 1, pressed == HIT_WORK ? pressBg : card, fg, accent);
+        drawShortcutChip(cv, utilBotRect, "Fuel", 2, pressed == HIT_UTIL_BOT ? pressBg : card, fg, accent);
+        }
+
+        // 4. Map controls: heading-up / north-up (or recenter after dragging), zoom
+        float bs = dp(46), bx = right - pad - bs;
+        mapModeRect.set(bx, sy, bx + bs, sy + bs);
+        mapInRect.set(bx, mapModeRect.bottom + chipGap, bx + bs, mapModeRect.bottom + chipGap + bs);
+        mapOutRect.set(bx, mapInRect.bottom, bx + bs, mapInRect.bottom + bs);
+        drawFloating(cv, mapModeRect, bs / 2f, pressed == HIT_MAP_MODE ? pressBg : card);
+        if (map.isPanned()) {
+            drawNavArrow(cv, mapModeRect.centerX(), mapModeRect.centerY(), dp(20), accent);
+        } else {
+            drawCompass(cv, mapModeRect.centerX(), mapModeRect.centerY(), map.isNorthUp() ? 0f : -gauge.headingDeg(), fg, warn);
+        }
+        tmp.set(mapInRect.left, mapInRect.top, mapOutRect.right, mapOutRect.bottom);
+        drawFloating(cv, tmp, bs / 2f, card);
+        stroke.setColor(pressed == HIT_MAP_ZOOM_IN ? accent : fg);
+        stroke.setStrokeWidth(dp(2.2f));
+        float zx = mapInRect.centerX(), zy = mapInRect.centerY();
+        cv.drawLine(zx - dp(8), zy, zx + dp(8), zy, stroke);
+        cv.drawLine(zx, zy - dp(8), zx, zy + dp(8), stroke);
+        stroke.setColor(pressed == HIT_MAP_ZOOM_OUT ? accent : fg);
+        cv.drawLine(zx - dp(8), mapOutRect.centerY(), zx + dp(8), mapOutRect.centerY(), stroke);
+
+        // 5. Floating media player (grows to 16:9 while a video plays) and AQI / weather card
+        float cardH = dp(86), cardY = bottom - dp(20) - cardH;
+        float vh = Math.min(rh * 0.50f, (rw - pad * 2) * 9f / 16f);
+        videoCardRect.set(sx, bottom - dp(20) - vh, sx + vh * 16f / 9f, bottom - dp(20));
+        if (video) {
+            mediaCardRect.set(videoCardRect);
+            wxCardRect.setEmpty();
+        } else {
+            float cardsW = rw - pad * 2 - gap;
+            mediaCardRect.set(sx, cardY, sx + cardsW * 0.58f, cardY + cardH);
+            wxCardRect.set(mediaCardRect.right + gap, cardY, right - pad, cardY + cardH);
+            drawWeatherCard(cv, wxCardRect, rad, pressed == HIT_AQI_WX ? pressBg : card, divider, fg, sub, accent, warn);
+        }
+        drawShadow(cv, mediaCardRect, rad);
+        drawTeslaMediaBar(cv, mediaCardRect, rad, card, pressBg, divider, fg, sub, accent);
+        iconsCardRect.setEmpty();
+
+        text.setTextAlign(Paint.Align.RIGHT);
+        text.setTypeface(medFace);
+        text.setTextSize(dp(9));
+        text.setColor(sub);
+        cv.drawText("© OpenStreetMap", right - dp(12), bottom - dp(6), text);
+    }
+
+    private void drawWeatherCard(Canvas cv, RectF r, float rad, int card, int divider, int fg, int sub, int accent, int warn) {
+        drawFloating(cv, r, rad, card);
+        float h = r.height();
+        int aqiVal = wx.aqiNum, aqiColor = aqiColor(aqiVal);
+        float midX = r.left + r.width() * 0.47f;
+        cv.save();
+        path.reset();
+        path.addRoundRect(r, rad, rad, Path.Direction.CW);
+        cv.clipPath(path);
+        drawAqiBackdrop(cv, r.left, r.top, midX, r.bottom, aqiVal, aqiColor);
+        drawWeatherBackdrop(cv, midX, r.top, r.right, r.bottom, wx.code, wx.envType);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(aqiColor);
+        cv.drawRect(r.left, r.top, r.left + dp(4), r.bottom, paint);
+        cv.restore();
+
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(26));
+        text.setColor(fg);
+        cv.drawText(aqiVal >= 0 ? String.valueOf(aqiVal) : "--", r.left + dp(16), r.top + h * 0.52f, text);
+        boolean hideIcon = wx.code == 45 || wx.code == 48;
+        float tempX = midX + dp(12);
+        if (!hideIcon) {
+            drawWeatherIcon(cv, wx.code, tempX + dp(11), r.top + h * 0.40f, dp(22), accent);
+            tempX += dp(30);
+        }
+        cv.drawText(wx.temp.isEmpty() ? "--°" : wx.temp, tempX, r.top + h * 0.52f, text);
+        text.setTypeface(medFace);
+        text.setTextSize(dp(11.5f));
+        text.setColor(sub);
+        drawEllipsis(cv, aqiLabel(aqiVal), r.left + dp(16), r.top + h * 0.77f, midX - r.left - dp(20));
+        text.setColor(wx.alert.isEmpty() ? sub : warn);
+        drawEllipsis(cv, !wx.alert.isEmpty() ? wx.alert : (wx.text.isEmpty() ? "No weather" : wx.text),
+                midX + dp(12), r.top + h * 0.77f, r.right - midX - dp(20));
+    }
+
+    /** Cheap soft shadow: two translucent rounded rects, no blur layers. */
+    private void drawShadow(Canvas cv, RectF r, float rad) {
+        paint.setStyle(Paint.Style.FILL);
+        for (int i = 3; i >= 1; i--) {
+            paint.setColor(night ? 0x26000000 : 0x0D000000);
+            cv.drawRoundRect(r.left - dp(i), r.top - dp(i) + dp(1.5f), r.right + dp(i), r.bottom + dp(i) + dp(1.5f), rad + dp(i), rad + dp(i), paint);
+        }
+    }
+
+    private void drawFloating(Canvas cv, RectF r, float rad, int fill) {
+        drawShadow(cv, r, rad);
+        drawRound(cv, r, rad, fill);
+    }
+
+    private void drawShortcutChip(Canvas cv, RectF r, String label, int icon, int fill, int fg, int accent) {
+        drawFloating(cv, r, r.height() / 2f, fill);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(13));
+        text.setTextAlign(Paint.Align.LEFT);
+        float sz = dp(16), x = r.centerX() - (sz + dp(6) + text.measureText(label)) / 2f;
+        float ix = x + sz / 2f, iy = r.centerY();
+        if (icon == 2) {
+            drawPumpIcon(cv, ix, iy, sz, accent);
+        } else {
+            stroke.setColor(accent);
+            stroke.setStrokeWidth(dp(1.8f));
+            path.reset();
+            if (icon == 0) {
+                path.moveTo(ix - sz * 0.48f, iy);
+                path.lineTo(ix, iy - sz * 0.44f);
+                path.lineTo(ix + sz * 0.48f, iy);
+                path.moveTo(ix - sz * 0.32f, iy - sz * 0.08f);
+                path.lineTo(ix - sz * 0.32f, iy + sz * 0.42f);
+                path.lineTo(ix + sz * 0.32f, iy + sz * 0.42f);
+                path.lineTo(ix + sz * 0.32f, iy - sz * 0.08f);
+            } else {
+                path.addRoundRect(ix - sz * 0.46f, iy - sz * 0.20f, ix + sz * 0.46f, iy + sz * 0.42f, dp(2), dp(2), Path.Direction.CW);
+                path.moveTo(ix - sz * 0.18f, iy - sz * 0.20f);
+                path.lineTo(ix - sz * 0.18f, iy - sz * 0.42f);
+                path.lineTo(ix + sz * 0.18f, iy - sz * 0.42f);
+                path.lineTo(ix + sz * 0.18f, iy - sz * 0.20f);
+            }
+            cv.drawPath(path, stroke);
+        }
+        text.setColor(fg);
+        cv.drawText(label, x + sz + dp(6), iy + dp(4.5f), text);
+    }
+
+    /** Next turn, distance and arrival time while a route is running. */
+    private void drawRouteCard(Canvas cv, RectF r, float rad, int fill, int pill, int fg, int sub, int accent) {
+        drawFloating(cv, r, rad, fill);
+        RouteClient.Step s = RouteClient.nextStep();
+        float x = r.left + dp(60), maxW = r.right - dp(12) - x, y1 = r.top + dp(26), y2 = r.top + dp(46), y3 = r.bottom - dp(18);
+        drawTurnIcon(cv, r.left + dp(30), r.top + dp(32), s, accent);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(19));
+        text.setColor(fg);
+        if (s == null) {
+            drawEllipsis(cv, "Finding route…", x, r.top + dp(38), maxW);
+        } else {
+            drawEllipsis(cv, (RouteClient.wrongWay() ? "" : RouteClient.distance(c, RouteClient.toStepM(s)) + "  ") + RouteClient.instruction(s), x, y1, maxW);
+            text.setTypeface(medFace);
+            text.setTextSize(dp(13));
+            text.setColor(sub);
+            drawEllipsis(cv, "arrive".equals(s.type) ? RouteClient.route().dest.name : s.road, x, y2, maxW);
+        }
+        routeEndRect.set(r.right - dp(70), r.bottom - dp(38), r.right - dp(8), r.bottom - dp(8));
+        drawRound(cv, routeEndRect, dp(15), pressed == HIT_ROUTE_END ? accent : pill);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(13));
+        text.setColor(fg);
+        text.setTextAlign(Paint.Align.CENTER);
+        cv.drawText("End", routeEndRect.centerX(), routeEndRect.centerY() + dp(4.5f), text);
+        routeVoiceRect.set(routeEndRect.left - dp(44), routeEndRect.top - dp(4), routeEndRect.left - dp(4), r.bottom);
+        boolean voice = Prefs.bool(c, Prefs.NAV_VOICE, true);
+        float vx = routeVoiceRect.centerX() - dp(3), vy = routeEndRect.centerY();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(voice ? accent : sub);
+        path.reset();
+        path.moveTo(vx - dp(8), vy - dp(3.5f));
+        path.lineTo(vx - dp(4), vy - dp(3.5f));
+        path.lineTo(vx + dp(1.5f), vy - dp(8));
+        path.lineTo(vx + dp(1.5f), vy + dp(8));
+        path.lineTo(vx - dp(4), vy + dp(3.5f));
+        path.lineTo(vx - dp(8), vy + dp(3.5f));
+        path.close();
+        cv.drawPath(path, paint);
+        stroke.setColor(voice ? accent : sub);
+        stroke.setStrokeWidth(dp(2));
+        if (voice) {
+            tmp.set(vx - dp(3), vy - dp(5), vx + dp(7), vy + dp(5));
+            cv.drawArc(tmp, -50, 100, false, stroke);
+            tmp.set(vx - dp(6), vy - dp(9), vx + dp(12), vy + dp(9));
+            cv.drawArc(tmp, -48, 96, false, stroke);
+        } else {
+            cv.drawLine(vx + dp(5), vy - dp(4), vx + dp(12), vy + dp(4), stroke);
+            cv.drawLine(vx + dp(12), vy - dp(4), vx + dp(5), vy + dp(4), stroke);
+        }
+        if (s == null) return;
+        long min = Math.max(1, Math.round(RouteClient.remainingS() / 60));
+        midNow.setTime(System.currentTimeMillis() + min * 60000L);
+        text.setTextAlign(Paint.Align.LEFT);
+        drawEllipsis(cv, (min >= 60 ? min / 60 + " h " + min % 60 + " min" : min + " min") + " · " + RouteClient.distance(c, RouteClient.remainingM())
+                + " · " + (Prefs.bool(c, Prefs.CLOCK_24, true) ? midTime24 : midTime12).format(midNow), r.left + dp(16), y3, routeVoiceRect.left - r.left - dp(16));
+    }
+
+    private void drawTurnIcon(Canvas cv, float cx, float cy, RouteClient.Step s, int color) {
+        String m = s == null ? "straight" : s.modifier;
+        if (s == null || "arrive".equals(s.type)) {
+            drawNavArrow(cv, cx, cy, dp(26), color);
+            return;
+        }
+        float a = m.contains("left") ? -90 : m.contains("right") ? 90 : 0;
+        if (m.startsWith("slight")) a /= 2f; else if (m.startsWith("sharp")) a *= 1.5f; else if ("uturn".equals(m)) a = 180;
+        stroke.setColor(color);
+        stroke.setStrokeWidth(dp(4));
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        float len = dp(13), bx = cx - (float) Math.sin(Math.toRadians(a)) * len / 2f, by = a == 0 ? cy : cy - dp(2);
+        path.reset();
+        path.moveTo(bx, cy + dp(14));
+        path.lineTo(bx, by);
+        if (a == 180) {
+            path.lineTo(bx, cy - dp(8));
+            path.lineTo(bx - dp(11), cy - dp(8));
+            bx -= dp(11);
+            by = cy - dp(8);
+        }
+        float ex = bx + (float) Math.sin(Math.toRadians(a)) * len, ey = by - (float) Math.cos(Math.toRadians(a)) * len;
+        path.lineTo(ex, ey);
+        for (int k = -1; k <= 1; k += 2) {
+            double t = Math.toRadians(a + 180 + k * 40);
+            path.moveTo(ex, ey);
+            path.lineTo(ex + (float) Math.sin(t) * dp(8), ey - (float) Math.cos(t) * dp(8));
+        }
+        cv.drawPath(path, stroke);
+    }
+
+    private void drawCompass(Canvas cv, float cx, float cy, float rot, int fg, int warn) {
+        cv.save();
+        cv.rotate(rot, cx, cy);
+        paint.setStyle(Paint.Style.FILL);
+        for (int k = -1; k <= 1; k += 2) {
+            paint.setColor(k < 0 ? warn : fg);
+            path.reset();
+            path.moveTo(cx, cy + k * dp(13));
+            path.lineTo(cx - dp(5), cy);
+            path.lineTo(cx + dp(5), cy);
+            path.close();
+            cv.drawPath(path, paint);
+        }
+        cv.restore();
+    }
+
+    private void drawTeslaMediaBar(Canvas cv, RectF r, float rad, int card, int pressBg, int divider,
+                                   int fg, int sub, int accent) {
+        drawRound(cv, r, rad, card);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(dp(1));
+        stroke.setColor(divider);
+        cv.drawRoundRect(r, rad, rad, stroke);
+
+        String title = media.title();
+        String app = media.appLabel();
+        boolean hasTrack = title != null && !title.trim().isEmpty();
+        boolean showArt = Prefs.bool(c, Prefs.MEDIA_ART, true);
+        Bitmap art = showArt ? media.art() : null;
+        boolean videoMode = media.isVideoApp() && art != null;
+
+        int titleCol = fg, subCol = sub, ctrlCol = fg;
+        if (art != null && hasTrack) {
+            cv.save();
+            path.reset();
+            path.addRoundRect(r, rad, rad, Path.Direction.CW);
+            cv.clipPath(path);
+            float bw = art.getWidth(), bh = art.getHeight();
+            float scale = Math.max(r.width() / bw, r.height() / bh);
+            float dw = bw * scale, dh = bh * scale;
+            paint.setAlpha(videoMode ? 200 : (night ? 85 : 65));
+            cv.drawBitmap(art, null, new RectF(r.centerX() - dw / 2f, r.centerY() - dh / 2f,
+                    r.centerX() + dw / 2f, r.centerY() + dh / 2f), paint);
+            paint.setAlpha(255);
+            paint.setColor(videoMode ? 0x99000000 : (night ? 0xBB161619 : 0xCCFFFFFF));
+            cv.drawRect(r, paint);
+            cv.restore();
+            if (videoMode) { titleCol = 0xFFFFFFFF; subCol = 0xFFD1D1D6; ctrlCol = 0xFFFFFFFF; }
+        }
+
+        // Right-side controls: [|<] [> / ||] [>|] + [YT]
+        float vbW = dp(38), vbH = dp(32);
+        mediaVideoBtnRect.set(r.right - dp(14) - vbW, r.centerY() - vbH / 2f, r.right - dp(14), r.centerY() + vbH / 2f);
+        drawRound(cv, mediaVideoBtnRect, dp(8), pressed == HIT_MEDIA_VIDEO ? accent : (night ? 0xFF383B43 : 0xFFEAEAEF));
+        drawVideoIcon(cv, mediaVideoBtnRect.centerX(), mediaVideoBtnRect.centerY(), dp(17),
+                pressed == HIT_MEDIA_VIDEO ? 0xFFFFFFFF : accent);
+
+        float ctrlW = dp(46);
+        float ctrlRight = mediaVideoBtnRect.left - dp(10);
+        for (int i = 2; i >= 0; i--) {
+            float bx = ctrlRight - (3 - i) * ctrlW;
+            mediaBtnRects[i].set(bx, r.top + dp(8), bx + ctrlW, r.bottom - dp(8));
+            if (pressed == HIT_MEDIA_PREV + i) {
+                drawRound(cv, mediaBtnRects[i], dp(8), videoMode ? 0x55000000 : pressBg);
+            }
+        }
+        drawPrevIcon(cv, mediaBtnRects[0].centerX(), mediaBtnRects[0].centerY(), dp(20), ctrlCol);
+        if (media.isPlaying()) drawPauseIcon(cv, mediaBtnRects[1].centerX(), mediaBtnRects[1].centerY(), dp(26), ctrlCol);
+        else drawPlayIcon(cv, mediaBtnRects[1].centerX(), mediaBtnRects[1].centerY(), dp(26), ctrlCol);
+        drawNextIcon(cv, mediaBtnRects[2].centerX(), mediaBtnRects[2].centerY(), dp(20), ctrlCol);
+
+        // Left-side title & subtitle
+        float textMax = mediaBtnRects[0].left - (r.left + dp(20)) - dp(8);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTypeface(boldFace);
+        text.setTextSize(dp(18));
+        text.setColor(titleCol);
+        drawEllipsis(cv, hasTrack ? title : (media.hasPermission() ? "Nothing playing" : "Media"),
+                r.left + dp(20), r.centerY() - dp(3), textMax);
+        text.setTypeface(medFace);
+        text.setTextSize(dp(12));
+        text.setColor(subCol);
+        String subLine = hasTrack
+                ? (app != null ? (videoMode ? "Video · " + app : app) : (media.artist() == null ? "" : media.artist()))
+                : (media.hasPermission() ? "Tap play or video icon" : "Grant song access in Settings");
+        drawEllipsis(cv, subLine, r.left + dp(20), r.centerY() + dp(16), textMax);
+    }
+
+    private void drawTeslaDock(Canvas cv, RectF r, int bg, int card, int pressBg, int divider,
+                               int fg, int sub, int accent, int warn) {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(col(0xFFF7F8FA, 0xFF101114));
+        cv.drawRect(r, paint);
+        paint.setColor(divider);
+        cv.drawRect(r.left, r.top, r.right, r.top + dp(1), paint);
+
+        float cellW = r.width() / DOCK_COUNT;
+        float iconSz = dp(22);
+        boolean muted = actions.isMuted();
+        String[] labels = {"Settings", "Maps", "Videos", "Music", "Radio", "BT", night ? "Light" : "Dark", muted ? "Muted" : "Mute", "Apps"};
+
+        for (int i = 0; i < DOCK_COUNT; i++) {
+            float cx = r.left + i * cellW + cellW / 2f;
+            float cy = r.top + r.height() * 0.40f;
+            float x0 = r.left + i * cellW;
+            RectF slot;
+            int hitId;
+            if (i == 0) { slot = dockSettingsRect; hitId = HIT_DOCK_SETTINGS; }
+            else if (i == 1) { slot = dockMapsRect; hitId = HIT_DOCK_MAPS; }
+            else if (i == 7) { slot = muteRect; hitId = HIT_MUTE; }
+            else if (i == 8) { slot = iconRects[5]; hitId = HIT_ICON_BASE + 5; }
+            else {
+                int q = i - 2; // 2->0(Videos), 3->1(Music), 4->2(Radio), 5->3(BT), 6->4(Theme)
+                slot = iconRects[q];
+                hitId = HIT_ICON_BASE + q;
+            }
+            slot.set(x0, r.top, x0 + cellW, r.bottom);
+            if (pressed == hitId) {
+                tmp.set(x0 + dp(4), r.top + dp(5), x0 + cellW - dp(4), r.bottom - dp(5));
+                drawRound(cv, tmp, dp(10), pressBg);
+            }
+            int icCol = (i == 7 && muted) ? warn : fg;
+            int tile = i == 1 ? accent : (i == 2 ? 0xFFE82127 : (i == 3 ? 0xFF1DB954 : (i == 4 ? 0xFFF08A24 : (i == 5 ? 0xFF2F7BF6 : 0))));
+            if (tile != 0) { // app shortcuts get a coloured tile, controls stay monochrome
+                float half = dp(16);
+                tmp.set(cx - half, cy - half, cx + half, cy + half);
+                drawRound(cv, tmp, dp(8), tile);
+                icCol = 0xFFFFFFFF;
+            }
+            float isz = tile != 0 ? dp(18) : iconSz;
+            switch (i) {
+                case 0: drawCarIcon(cv, cx, cy, dp(28), icCol); break;
+                case 1: drawNavArrow(cv, cx, cy, isz, icCol); break;
+                case 2: drawVideoIcon(cv, cx, cy, isz, icCol); break;
+                case 3: drawMusicIcon(cv, cx, cy, isz, icCol); break;
+                case 4: drawRadioIcon(cv, cx, cy, isz, icCol); break;
+                case 5: drawBluetoothIcon(cv, cx, cy, isz, icCol); break;
+                case 6: if (night) drawSunIcon(cv, cx, cy, isz, icCol); else drawMoonIcon(cv, cx, cy, isz, icCol); break;
+                case 7: drawSpeakerIcon(cv, cx, cy, isz, icCol, muted); break;
+                case 8: drawAppsGridIcon(cv, cx, cy, isz, icCol); break;
+            }
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTypeface(medFace);
+            text.setTextSize(dp(9.5f));
+            text.setColor((i == 7 && muted) ? warn : sub);
+            cv.drawText(labels[i], cx, r.bottom - dp(6), text);
+        }
+    }
+
+    /** Tesla-style "car controls" glyph (front view). */
+    private void drawCarIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(dp(1.9f));
+        path.reset();
+        path.moveTo(cx - sz * 0.42f, cy + sz * 0.02f);
+        path.lineTo(cx - sz * 0.28f, cy - sz * 0.28f);
+        path.lineTo(cx + sz * 0.28f, cy - sz * 0.28f);
+        path.lineTo(cx + sz * 0.42f, cy + sz * 0.02f);
+        path.lineTo(cx + sz * 0.42f, cy + sz * 0.32f);
+        path.lineTo(cx - sz * 0.42f, cy + sz * 0.32f);
+        path.close();
+        path.moveTo(cx - sz * 0.42f, cy + sz * 0.02f);
+        path.lineTo(cx + sz * 0.42f, cy + sz * 0.02f);
+        cv.drawPath(path, stroke);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        cv.drawCircle(cx - sz * 0.26f, cy + sz * 0.17f, dp(1.8f), paint);
+        cv.drawCircle(cx + sz * 0.26f, cy + sz * 0.17f, dp(1.8f), paint);
+    }
+
+    private void drawSlidersIcon(Canvas cv, float cx, float cy, float sz, int color) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(dp(1.8f));
+        float hw = sz * 0.44f;
+        float[] ys = {cy - sz * 0.28f, cy, cy + sz * 0.28f};
+        float[] xs = {cx - sz * 0.14f, cx + sz * 0.18f, cx - sz * 0.06f};
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        for (int i = 0; i < 3; i++) {
+            cv.drawLine(cx - hw, ys[i], cx + hw, ys[i], stroke);
+            cv.drawCircle(xs[i], ys[i], dp(2.8f), paint);
         }
     }
 
@@ -844,7 +1352,7 @@ final class HomeView extends View {
     }
 
     private void notifyVideoBounds() {}
-    RectF mediaCardBounds() { return new RectF(mediaCardRect); }
+    RectF mediaCardBounds() { return new RectF(videoCardRect); }
     RectF mapCardBounds() { return new RectF(mapCardRect); }
     boolean isOverlayOpen() { return drawerOpen; }
 
@@ -897,7 +1405,7 @@ final class HomeView extends View {
             if (videoMode) {
                 titleCol = 0xFFFFFFFF;
                 subCol = 0xFFD1D1D6;
-                ctrlCol = col(0xFF007AFF, 0xFF0A84FF);
+                ctrlCol = col(0xFF3E6AE1, 0xFF5B86F5);
             }
         }
 
@@ -1031,12 +1539,22 @@ final class HomeView extends View {
         for (int i = 0; i < 5; i++) drawerBtns[i].setEmpty();
 
         if (drawerApps == null) drawerApps = Apps.launchableApps(c);
-        float top = pad;
+        float top = dp(70);
+        drawerBtns[4].set(dp(14), dp(14), dp(106), dp(56)); // back
+        drawRound(cv, drawerBtns[4], dp(21), pressed == HIT_DRAWER_CLOSE ? divider : pressBg);
+        text.setTypeface(boldFace);
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTextSize(dp(15));
+        text.setColor(fg);
+        cv.drawText("‹  Back", drawerBtns[4].centerX(), drawerBtns[4].centerY() + dp(5), text);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTextSize(dp(23));
+        cv.drawText("Apps", dp(122), drawerBtns[4].centerY() + dp(8), text);
         cv.save();
         cv.clipRect(0, top, w, h);
-        drawerCols = w >= dp(900) ? 5 : (w >= dp(640) ? 4 : 3);
+        drawerCols = Math.max(3, Math.min(8, (int) (w / dp(140))));
         float cellW = (w - pad * 2 - gap * (drawerCols - 1)) / drawerCols;
-        drawerRowH = dp(76);
+        drawerRowH = dp(112);
         int startRow = Math.max(0, drawerScroll);
         int visRows = (int) Math.ceil((h - top) / (drawerRowH + gap)) + 1;
         drawerAppRects.clear();
@@ -1052,21 +1570,19 @@ final class HomeView extends View {
             drawerAppRects.add(r);
             Apps.AppItem app = drawerApps.get(idx);
             boolean isHidden = hidden.contains(app.id());
-            drawRound(cv, r, dp(22), card);
+            float tile = dp(64), tx = r.centerX() - tile / 2f, ty = y + dp(6);
+            tmp.set(tx, ty, tx + tile, ty + tile);
+            drawRound(cv, tmp, dp(16), card);
             Drawable d = app.icon(c.getPackageManager());
             if (d != null) {
-                int s = (int) dp(34);
-                int ix = (int) (x + dp(12));
-                int iy = (int) (y + (drawerRowH - s) / 2f);
+                int s = (int) dp(42), ix = (int) (r.centerX() - s / 2f), iy = (int) (ty + (tile - s) / 2f);
                 d.setBounds(ix, iy, ix + s, iy + s);
                 d.draw(cv);
             }
-            text.setTextAlign(Paint.Align.LEFT);
-            text.setTypeface(boldFace);
+            text.setTypeface(medFace);
             text.setTextSize(dp(13));
             text.setColor(isHidden ? sub : fg);
-            drawEllipsis(cv, (isHidden ? "(hidden) " : "") + app.label,
-                    x + dp(56), y + drawerRowH * 0.57f, cellW - dp(66));
+            drawEllipsisCentered(cv, (isHidden ? "(hidden) " : "") + app.label, r.centerX(), ty + tile + dp(20), cellW - dp(4));
         }
         cv.restore();
     }
@@ -1450,7 +1966,12 @@ final class HomeView extends View {
             return -1;
         }
         if (gaugeRect.contains(x, y)) return HIT_GAUGE;
-        if (mapTopRect.contains(x, y)) return HIT_MAP;
+        if (routeEndRect.contains(x, y)) return HIT_ROUTE_END;
+        if (routeVoiceRect.contains(x, y)) return HIT_ROUTE_VOICE;
+        if (mapSearchRect.contains(x, y)) return HIT_MAP_SEARCH;
+        if (mapModeRect.contains(x, y)) return HIT_MAP_MODE;
+        if (mapInRect.contains(x, y)) return HIT_MAP_ZOOM_IN;
+        if (mapOutRect.contains(x, y)) return HIT_MAP_ZOOM_OUT;
         if (workRect.contains(x, y)) return HIT_WORK;
         if (homeRect.contains(x, y)) return HIT_HOME;
         if (dateTimeCardRect.contains(x, y)) return HIT_DATETIME;
@@ -1463,7 +1984,10 @@ final class HomeView extends View {
             return HIT_MEDIA_CARD;
         }
         if (muteRect.contains(x, y)) return HIT_MUTE;
+        if (dockSettingsRect.contains(x, y)) return HIT_DOCK_SETTINGS;
+        if (dockMapsRect.contains(x, y)) return HIT_DOCK_MAPS;
         for (int i = 0; i < QUICK_COUNT; i++) if (iconRects[i].contains(x, y)) return HIT_ICON_BASE + i;
+        if (mapTopRect.contains(x, y)) return HIT_MAP; // last: everything else floats on the map
         return -1;
     }
 
@@ -1471,10 +1995,10 @@ final class HomeView extends View {
         float x = ev.getX(), y = ev.getY();
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                touchX = x; downY = y; scrolling = false;
+                touchX = x; downY = y; scrolling = false; mapDragging = false;
                 pressed = hitTest(x, y);
                 boolean canLong = pressed == HIT_GAUGE
-                        || pressed == HIT_MAP
+                        || pressed == HIT_MAP || pressed == HIT_MAP_SEARCH
                         || pressed == HIT_MEDIA_CARD
                         || (pressed >= HIT_ICON_BASE && pressed < HIT_ICON_BASE + 4)
                         || pressed == HIT_DRAWER_APP;
@@ -1496,6 +2020,15 @@ final class HomeView extends View {
                         pressed = -1;
                         invalidate();
                     }
+                } else if (mapDragging) {
+                    map.pan(x - dragX, y - dragY);
+                    dragX = x; dragY = y;
+                    invalidate();
+                } else if (pressed == HIT_MAP && Math.hypot(x - touchX, y - downY) > dp(14)) {
+                    handler.removeCallbacks(longPress);
+                    mapDragging = true;
+                    pressed = -1;
+                    dragX = x; dragY = y;
                 } else if (Math.abs(x - touchX) > dp(14) || Math.abs(y - downY) > dp(14)) {
                     handler.removeCallbacks(longPress);
                     pressed = -1;
@@ -1506,7 +2039,8 @@ final class HomeView extends View {
             case MotionEvent.ACTION_CANCEL:
                 handler.removeCallbacks(longPress);
                 int target = ev.getActionMasked() == MotionEvent.ACTION_CANCEL ? -1 : hitTest(x, y);
-                boolean ok = target >= 0 && target == pressed && !scrolling;
+                boolean ok = target >= 0 && target == pressed && !scrolling && !mapDragging;
+                mapDragging = false;
                 pressed = -1;
                 longPressTarget = -1;
                 if (ok) activate(target, x, y);
@@ -1535,11 +2069,21 @@ final class HomeView extends View {
                     break;
                 }
                 if (gauge.tripStatRect().contains(x, y)) {
-                    showTripEditPopup(gauge.statsPage() == 1);
+                    CarEdit.trip(c, gauge.statsPage() == 1, this::invalidate);
+                    break;
+                }
+                if (gauge.energyRect().contains(x, y)) {
+                    gauge.toggleTripCard();
                     break;
                 }
                 if (gauge.fuelStatRect().contains(x, y)) {
-                    showFuelEditPopup();
+                    CarEdit.refuel(c, this::invalidate);
+                    break;
+                }
+                if (gauge.limitRect().contains(x, y)) {
+                    boolean on = !Prefs.bool(c, Prefs.SPEED_LIMIT_ON, true);
+                    Prefs.setBool(c, Prefs.SPEED_LIMIT_ON, on);
+                    Toast.makeText(c, on ? "Speed limit warning on" : "Speed limit warning off", Toast.LENGTH_SHORT).show();
                     break;
                 }
                 if (gauge.gearVoiceRect().contains(x, y)) {
@@ -1549,16 +2093,37 @@ final class HomeView extends View {
                 }
                 break;
             case HIT_MAP:
-                actions.openFullMap(null);
+                if (pickKey != null) finishPick(x, y); else actions.openFullMap(null);
                 break;
+            case HIT_MAP_SEARCH:
+                if (pickKey != null) pickKey = null;
+                else if (!RouteClient.active() && !RouteClient.loading()) showNavigate();
+                else if (map.isOverview()) map.recenter();
+                else showWholeRoute();
+                break;
+            case HIT_ROUTE_VOICE: {
+                boolean on = !Prefs.bool(c, Prefs.NAV_VOICE, true);
+                Prefs.setBool(c, Prefs.NAV_VOICE, on);
+                Toast.makeText(c, on ? "Voice directions on" : "Voice directions off", Toast.LENGTH_SHORT).show();
+                break;
+            }
+            case HIT_ROUTE_END:
+                RouteClient.end(c);
+                map.recenter();
+                break;
+            case HIT_MAP_MODE:
+                if (map.isPanned()) map.recenter(); else map.toggleNorthUp();
+                break;
+            case HIT_MAP_ZOOM_IN: map.zoomBy(1); break;
+            case HIT_MAP_ZOOM_OUT: map.zoomBy(-1); break;
             case HIT_WORK: {
                 String wk = Prefs.str(c, Prefs.WORK_GEO, "").trim();
-                if (!wk.isEmpty()) actions.openInCardMap(wk); else showGeoPrompt(Prefs.WORK_GEO, "Work address");
+                if (!wk.isEmpty()) navigateTo(wk, "Work"); else showGeoPrompt(Prefs.WORK_GEO, "Work address");
                 break;
             }
             case HIT_HOME: {
                 String hm = Prefs.str(c, Prefs.HOME_GEO, "").trim();
-                if (!hm.isEmpty()) actions.openInCardMap(hm); else showGeoPrompt(Prefs.HOME_GEO, "Home address");
+                if (!hm.isEmpty()) navigateTo(hm, "Home"); else showGeoPrompt(Prefs.HOME_GEO, "Home address");
                 break;
             }
             case HIT_DATETIME:
@@ -1603,6 +2168,8 @@ final class HomeView extends View {
                 break;
             case HIT_ICON_BASE + 4: toggleTheme(); break;
             case HIT_ICON_BASE + 5: drawerOpen = true; actions.onOverlayVisibilityChanged(); break;
+            case HIT_DOCK_SETTINGS: actions.openSettings(); break;
+            case HIT_DOCK_MAPS:     actions.openFullMap(null); break;
             case HIT_DRAWER_CAR:    closeDrawer(); actions.openSettingsSection("Vehicle"); break;
             case HIT_DRAWER_ENGINE: closeDrawer(); actions.openEngine(); break;
             case HIT_DRAWER_SETTINGS: closeDrawer(); actions.openSettings(); break;
@@ -1691,255 +2258,93 @@ final class HomeView extends View {
         return null;
     }
 
-    private void launchSearch(String query) {
-        actions.openInCardMap("search:" + query);
-    }
-
-    private void showTripEditPopup(final boolean isTripB) {
-        final String title = isTripB ? "Trip B" : "Trip A";
-        final float cur = isTripB ? trip.tripBKm() : trip.tripAKm();
-        showStyledValuePopup(title, "Distance in km", String.format(java.util.Locale.US, "%.1f", cur),
-                null, "km", true, false, 0f, 0f, null, val -> {
-                    if (isTripB) trip.setTripBKm(val);
-                    else trip.setTripAKm(val);
-                    invalidate();
-                }, () -> {
-                    if (isTripB) trip.resetTripB();
-                    else trip.resetTripA();
-                    invalidate();
-                });
-    }
-
-    private void showFuelEditPopup() {
-        float tank = Prefs.tankCapacity(c);
-        final float maxTank = tank > 0f ? tank : 37f;
-        final float cur = Math.min(maxTank, Math.max(0f, Prefs.flt(c, Prefs.CAR_FUEL_L, 0f)));
-        String sub = String.format(java.util.Locale.US, "Current: %.1f / %.0f L  ·  Enter litres to refuel", cur, maxTank);
-        String warning = cur >= maxTank - 0.05f
-                ? String.format(java.util.Locale.US, "Tank is full (%.0f L) — cannot add fuel; current fuel is kept.", maxTank)
-                : (cur > 0f ? String.format(java.util.Locale.US,
-                        "Tank already has %.1f L — you can add up to %.1f L (capacity %.0f L).", cur, maxTank - cur, maxTank) : null);
-        showStyledValuePopup("Refuel", sub, "", "0.0", "L", false, true, cur, maxTank, warning, val -> {
-            float nextFuel = Math.max(0f, val);
-            Prefs.setFlt(c, Prefs.CAR_FUEL_L, nextFuel);
-            if (nextFuel > 5.0f && maxTank > 0f && (nextFuel / maxTank) > 0.16f) {
-                Prefs.setLng(c, Prefs.LOW_FUEL_VOICE_AT, 0L);
-            }
-            float mileage = Prefs.flt(c, Prefs.CAR_MILEAGE,
-                    CarPresets.get(Prefs.str(c, Prefs.CAR_MODEL, "swift")).mileageKmpl);
-            float next = Prefs.flt(c, Prefs.CAR_NEXT_REFUEL_KM, 0f);
-            if (next > 0f && next <= trip.odoKm() && mileage > 0f) {
-                Prefs.setFlt(c, Prefs.CAR_NEXT_REFUEL_KM, trip.odoKm() + (nextFuel * mileage));
-            }
-            invalidate();
-        }, null);
-    }
-
-    private interface FloatConsumer { void accept(float v); }
-
-    private static float parseLitres(String s) {
-        try {
-            float v = Float.parseFloat(s.trim());
-            return (Float.isNaN(v) || Float.isInfinite(v) || v < 0f) ? -1f : v;
-        } catch (Throwable ignored) { return -1f; }
-    }
-
-    private void showStyledValuePopup(String title, String subtitle, String initial, String hint, String unit,
-                                      boolean showReset, boolean isAddFuel, final float currentFuel, final float maxTank,
-                                      String warning, FloatConsumer onSave, Runnable onReset) {
-        ThemePalette pal = ThemePalette.of(c);
-        android.widget.LinearLayout card = new android.widget.LinearLayout(c);
-        card.setOrientation(android.widget.LinearLayout.VERTICAL);
-        card.setPadding((int) dp(20), (int) dp(18), (int) dp(20), (int) dp(16));
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(pal.card);
-        bg.setCornerRadius(dp(20));
-        bg.setStroke((int) dp(1), pal.night ? 0x33FFFFFF : 0x1A000000);
-        card.setBackground(bg);
-
-        android.widget.TextView tvTitle = new android.widget.TextView(c);
-        tvTitle.setText(title);
-        tvTitle.setTextSize(19);
-        tvTitle.setTextColor(pal.fg);
-        tvTitle.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        card.addView(tvTitle);
-
-        android.widget.TextView tvSub = new android.widget.TextView(c);
-        tvSub.setText(subtitle);
-        tvSub.setTextSize(12);
-        tvSub.setTextColor(pal.sub);
-        tvSub.setPadding(0, (int) dp(2), 0, (int) dp(8));
-        card.addView(tvSub);
-
-        if (warning != null) {
-            android.widget.TextView warnTv = new android.widget.TextView(c);
-            warnTv.setText(warning);
-            warnTv.setTextSize(12);
-            warnTv.setTextColor(0xFFFF9F0A);
-            warnTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-            warnTv.setPadding(0, 0, 0, (int) dp(10));
-            card.addView(warnTv);
-        }
-
-        android.widget.LinearLayout inputRow = new android.widget.LinearLayout(c);
-        inputRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        inputRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        inputRow.setPadding((int) dp(14), (int) dp(10), (int) dp(14), (int) dp(10));
-        android.graphics.drawable.GradientDrawable inBg = new android.graphics.drawable.GradientDrawable();
-        inBg.setColor(pal.night ? 0xFF1C1C1E : 0xFFF2F2F7);
-        inBg.setCornerRadius(dp(14));
-        inBg.setStroke((int) dp(1.2f), pal.accent);
-        inputRow.setBackground(inBg);
-
-        if (isAddFuel) {
-            android.widget.TextView plusTv = new android.widget.TextView(c);
-            plusTv.setText("+");
-            plusTv.setTextSize(22);
-            plusTv.setTextColor(pal.accent);
-            plusTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-            plusTv.setPadding(0, 0, (int) dp(6), 0);
-            inputRow.addView(plusTv);
-        }
-
-        final android.widget.EditText et = new android.widget.EditText(c);
-        et.setBackground(null);
-        et.setTextColor(pal.fg);
-        et.setHintTextColor(pal.sub);
-        et.setTextSize(22);
-        et.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        if (isAddFuel) {
-            et.setFilters(new android.text.InputFilter[]{
-                    FuelInput.decimal(Math.max(0f, maxTank - currentFuel), false, true)
-            });
-        }
-        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+    private void showNavigate() {
+        final EditText et = new EditText(c);
+        et.setHint("Place, address or lat,lon");
         et.setSingleLine(true);
-        if (hint != null) et.setHint(hint);
-        et.setText(initial);
-        et.setSelection(et.getText().length());
-        et.setPadding(0, 0, (int) dp(8), 0);
-        inputRow.addView(et, new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        android.widget.TextView tvUnit = new android.widget.TextView(c);
-        tvUnit.setText(unit);
-        tvUnit.setTextSize(15);
-        tvUnit.setTextColor(pal.sub);
-        tvUnit.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        inputRow.addView(tvUnit);
-        card.addView(inputRow);
-
-        final android.widget.TextView errTv = new android.widget.TextView(c);
-        errTv.setTextSize(12);
-        errTv.setTextColor(0xFFFF453A);
-        errTv.setText("Wrong value — enter litres to add (e.g. 10). Fuel unchanged.");
-        final String overCapacityErr = String.format(java.util.Locale.US,
-                "Exceeds tank capacity (%.0f L) — no fuel added, current fuel kept.", maxTank);
-        errTv.setPadding((int) dp(4), (int) dp(8), 0, 0);
-        errTv.setVisibility(android.view.View.GONE);
-        card.addView(errTv);
-
-        final android.widget.TextView previewTv = isAddFuel ? new android.widget.TextView(c) : null;
-        if (isAddFuel && previewTv != null) {
-            previewTv.setText(String.format(java.util.Locale.US, "New total: %.1f / %.0f L", currentFuel, maxTank));
-            previewTv.setTextSize(13);
-            previewTv.setTextColor(pal.accent);
-            previewTv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-            previewTv.setPadding((int) dp(4), (int) dp(8), 0, 0);
-            card.addView(previewTv);
-            et.addTextChangedListener(new android.text.TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                @Override public void afterTextChanged(android.text.Editable s) {
-                    errTv.setVisibility(android.view.View.GONE);
-                    float add = parseLitres(s.toString());
-                    if (add < 0f) {
-                        previewTv.setTextColor(pal.sub);
-                        previewTv.setText("Enter litres to add (e.g. 10)");
-                        return;
-                    }
-                    float sum = currentFuel + add;
-                    if (maxTank > 0f && sum > maxTank) {
-                        previewTv.setTextColor(0xFFFF453A);
-                        previewTv.setText("Exceeds capacity — no fuel will be added");
-                    } else {
-                        previewTv.setTextColor(pal.accent);
-                        previewTv.setText(String.format(java.util.Locale.US, "New total: %.1f / %.0f L", sum, maxTank));
-                    }
-                }
-            });
-        }
-
-        android.widget.LinearLayout btnRow = new android.widget.LinearLayout(c);
-        btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        btnRow.setGravity(android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
-        android.widget.LinearLayout.LayoutParams brLp = new android.widget.LinearLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-        brLp.topMargin = (int) dp(14);
-        card.addView(btnRow, brLp);
-
-        final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(c).setView(card).create();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
-            dlg.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        }
-
-        if (showReset && onReset != null) {
-            android.widget.TextView rst = styledPopupBtn("Reset 0", 0xFFFF453A, pal.night ? 0x22FF453A : 0x18FF3B30);
-            rst.setOnClickListener(v -> { onReset.run(); dlg.dismiss(); });
-            android.widget.LinearLayout.LayoutParams rlp = new android.widget.LinearLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.rightMargin = (int) dp(8);
-            btnRow.addView(rst, rlp);
-        }
-
-        android.widget.TextView cancel = styledPopupBtn("Cancel", pal.sub, pal.night ? 0xFF2C2C2E : 0xFFE5E5EA);
-        cancel.setOnClickListener(v -> dlg.dismiss());
-        android.widget.LinearLayout.LayoutParams clp = new android.widget.LinearLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.rightMargin = (int) dp(8);
-        btnRow.addView(cancel, clp);
-
-        android.widget.TextView save = styledPopupBtn(isAddFuel ? "Refuel" : "Save", 0xFFFFFFFF, pal.accent);
-        save.setOnClickListener(v -> {
-            float val = parseLitres(et.getText().toString());
-            if (val < 0f || (isAddFuel && val <= 0f)) {
-                errTv.setVisibility(android.view.View.VISIBLE);
-                return;
-            }
-            float next = isAddFuel ? (currentFuel + val) : val;
-            if (isAddFuel && maxTank > 0f && next > maxTank + 0.001f) {
-                errTv.setText(overCapacityErr);
-                errTv.setVisibility(android.view.View.VISIBLE);
-                return;
-            }
-            onSave.accept(next);
-            dlg.dismiss();
-        });
-        btnRow.addView(save);
-        dlg.show();
+        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        TeslaDialog.keyboard(new TeslaDialog(c).setTitle("Navigate").setView(et)
+                .setPositiveButton("Go", (d, w) -> {
+                    String q = et.getText().toString().trim();
+                    if (!q.isEmpty()) navigateTo(q, q);
+                })
+                .setNeutralButton("Maps app", (d, w) -> actions.openFullMap(null))
+                .setNegativeButton("Cancel", null).show(), et);
     }
 
-    private android.widget.TextView styledPopupBtn(String label, int fgColor, int bgColor) {
-        android.widget.TextView tv = new android.widget.TextView(c);
-        tv.setText(label);
-        tv.setTextSize(14);
-        tv.setTextColor(fgColor);
-        tv.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-        tv.setPadding((int) dp(16), (int) dp(9), (int) dp(16), (int) dp(9));
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(bgColor);
-        bg.setCornerRadius(dp(12));
-        tv.setBackground(bg);
-        return tv;
+    /** Coordinates start straight away; an address is looked up first and may offer a choice. */
+    private void navigateTo(final String text, final String name) {
+        if (!Prefs.internetAvailable(c) || !trip.hasCoords()) { // nothing to route with here: hand over as before
+            actions.openInCardMap(text);
+            return;
+        }
+        RouteClient.Place p = RouteClient.coords(text, name);
+        if (p != null) { startRoute(p, text); return; }
+        Toast.makeText(c, "Searching…", Toast.LENGTH_SHORT).show();
+        RouteClient.search(text, trip.latitude(), trip.longitude(), (places, err) -> {
+            if (!isAttachedToWindow()) return;
+            if (err != null) { offerMapsApp(err, text); return; }
+            if (places.size() == 1) { startRoute(places.get(0), text); return; }
+            String[] names = new String[places.size()];
+            for (int i = 0; i < names.length; i++) names[i] = places.get(i).name;
+            new TeslaDialog(c).setTitle("Choose a place").setItems(names, (d, which) -> startRoute(places.get(which), text))
+                    .setNegativeButton("Cancel", null).show();
+        });
+    }
+
+    private void startRoute(final RouteClient.Place p, final String text) {
+        RouteClient.start(c, trip.latitude(), trip.longitude(), p, err -> {
+            if (!isAttachedToWindow()) return;
+            if (err != null) offerMapsApp(err, text); else showWholeRoute();
+            invalidate();
+        });
+        invalidate();
+    }
+
+    private void showWholeRoute() {
+        map.showOverview();
+        invalidate();
+        postInvalidateDelayed(7100);
+    }
+
+    private void offerMapsApp(String err, final String text) {
+        new TeslaDialog(c).setTitle("No route").setMessage(err + ".")
+                .setPositiveButton("Open Maps app", (d, w) -> actions.openInCardMap(text))
+                .setNegativeButton("Close", null).show();
+    }
+
+    private static String coordText(double[] p) { return String.format(java.util.Locale.US, "%.6f,%.6f", p[0], p[1]); }
+
+    private void finishPick(float x, float y) {
+        double[] p = map.latLonAt(x, y);
+        if (p == null) return;
+        final String where = coordText(p), key = pickKey;
+        pickKey = null;
+        Prefs.setStr(c, key, where);
+        new TeslaDialog(c).setTitle(pickTitle + " saved").setMessage("Start driving there now?")
+                .setPositiveButton("Start", (d, w) -> navigateTo(where, Prefs.HOME_GEO.equals(key) ? "Home" : "Work"))
+                .setNegativeButton("Not now", null).show();
+    }
+
+    private void showMapPointOptions(float x, float y) {
+        double[] p = map.latLonAt(x, y);
+        if (p == null) return;
+        final String where = coordText(p);
+        new TeslaDialog(c).setTitle("This place").setItems(new String[]{"Drive here", "Save as Home", "Save as Work", "Open Maps app"}, (d, which) -> {
+            if (which == 0) navigateTo(where, "Dropped pin");
+            else if (which == 3) actions.openFullMap(null);
+            else {
+                Prefs.setStr(c, which == 1 ? Prefs.HOME_GEO : Prefs.WORK_GEO, where);
+                Toast.makeText(c, which == 1 ? "Home saved" : "Work saved", Toast.LENGTH_SHORT).show();
+            }
+        }).setNegativeButton("Cancel", null).show();
     }
 
     private void showGeoPrompt(final String key, final String title) {
         final EditText et = new EditText(c);
         et.setHint("Address or lat,lon (or pick on map)");
         et.setText(Prefs.str(c, key, ""));
-        new AlertDialog.Builder(c).setTitle(title).setView(et)
+        new TeslaDialog(c).setTitle(title).setView(et)
                 .setPositiveButton("Save", (d, w) -> {
                     Prefs.setStr(c, key, et.getText().toString().trim());
                     invalidate();
@@ -1947,7 +2352,10 @@ final class HomeView extends View {
                 .setNeutralButton("Pick on map", (d, w) -> {
                     String manual = et.getText().toString().trim();
                     if (!manual.isEmpty()) Prefs.setStr(c, key, manual);
-                    actions.beginPickGeo(key, title);
+                    pickKey = key;
+                    pickTitle = title;
+                    Toast.makeText(c, "Drag the map if needed, then tap the spot", Toast.LENGTH_LONG).show();
+                    invalidate();
                 })
                 .setNegativeButton("Cancel", null).show();
     }
@@ -1970,7 +2378,7 @@ final class HomeView extends View {
                     if (canUninstall) items.add("Uninstall");
                     items.add("App info");
                     items.add("Hide / show in drawer");
-                    new android.app.AlertDialog.Builder(c)
+                    new TeslaDialog(c)
                             .setTitle(a.label)
                             .setItems(items.toArray(new String[0]), (d, which) -> {
                                 String sel = items.get(which);
@@ -2026,21 +2434,14 @@ final class HomeView extends View {
     }
 
     private void showQuickMenu() {
-        PopupMenu menu = new PopupMenu(c, this);
-        menu.getMenu().add("Engine data (OBD-II)");
-        menu.getMenu().add("Switch to " + (night ? "Light" : "Dark") + " mode");
-        menu.getMenu().add("Reset trip computer");
-        menu.getMenu().add("Settings");
-        menu.getMenu().add("Stock home");
-        menu.setOnMenuItemClickListener(item -> {
-            String s = item.getTitle().toString();
-            if (s.startsWith("Engine")) actions.openEngine();
-            else if (s.startsWith("Switch")) toggleTheme();
-            else if (s.startsWith("Reset")) { trip.reset(); invalidate(); }
-            else if (s.startsWith("Stock")) actions.stockHome();
-            else actions.openSettings();
-            return true;
-        });
-        menu.show();
+        final String[] items = {"Engine data (OBD-II)", "Switch to " + (night ? "Light" : "Dark") + " mode",
+                "Reset trip computer", "Settings", "Stock home"};
+        new TeslaDialog(c).setTitle("Quick menu").setItems(items, (d, which) -> {
+            if (which == 0) actions.openEngine();
+            else if (which == 1) toggleTheme();
+            else if (which == 2) { trip.reset(); invalidate(); }
+            else if (which == 3) actions.openSettings();
+            else actions.stockHome();
+        }).setNegativeButton("Close", null).show();
     }
 }

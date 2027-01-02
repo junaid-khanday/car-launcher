@@ -17,10 +17,10 @@ final class CarPresets {
         new Preset("swift_dzire", "Swift Dzire", "sedan", 0xFFBDC3C7, 25.7f, 155, 37f),
         new Preset("baleno", "Baleno", "hatch", 0xFF2C66A6, 22.9f, 180, 37f),
         new Preset("brezza", "Brezza", "suv", 0xFFFFFFFF, 19.8f, 170, 48f),
-        new Preset("ertiga", "Ertiga", "suv", 0xFF7B8187, 20.5f, 170, 45f),
+        new Preset("ertiga", "Ertiga", "van", 0xFF7B8187, 20.5f, 170, 45f),
         new Preset("wagonr", "Wagon R", "hatch", 0xFFD97824, 24.4f, 152, 32f),
         new Preset("fronx", "Fronx", "suv", 0xFF2D3338, 21.5f, 180, 37f),
-        new Preset("custom", "Custom", "suv", 0xFFBDC3C7, 0f, 160, 0f)
+        new Preset("custom", "Custom", "hatch", 0xFFBDC3C7, 0f, 160, 0f)
     };
 
     static Preset get(String id) {
@@ -38,8 +38,15 @@ final class CarPresets {
         return p.name;
     }
 
+    /** Body drawn on the home screen: the chosen one, else the one that fits the car model. */
+    static String shape(android.content.Context c) {
+        String s = Prefs.str(c, Prefs.CAR_SHAPE, "");
+        return s.isEmpty() ? get(Prefs.str(c, Prefs.CAR_MODEL, "swift")).shape : s;
+    }
+
     static void apply(android.content.Context c, Preset p) {
         Prefs.setStr(c, Prefs.CAR_MODEL, p.id);
+        Prefs.setStr(c, Prefs.CAR_SHAPE, "");
         if (p.mileageKmpl > 0) Prefs.setFlt(c, Prefs.CAR_MILEAGE, p.mileageKmpl);
         if (p.maxSpeedKmh > 0) Prefs.setInt(c, Prefs.CAR_MAX_SPEED, p.maxSpeedKmh);
         if (p.tankL > 0) Prefs.setFlt(c, Prefs.CAR_TANK_L, p.tankL);

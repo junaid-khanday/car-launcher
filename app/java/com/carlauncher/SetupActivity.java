@@ -38,22 +38,8 @@ public final class SetupActivity extends Activity {
 
     private void render() {
         pal = ThemePalette.of(this);
-        ScrollView sv = new ScrollView(this);
-        sv.setFillViewport(true);
-        sv.setBackgroundColor(pal.bg);
-
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) dp(12);
-        outer.setPadding(pad, pad, pad, pad);
-
-        card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pal.cardBg(this, 14));
-        card.setClipToOutline(true);
-
-        card.addView(pal.header(this, "Set up (" + (step + 1) + "/" + STEPS + ")", v -> finish()));
-        card.addView(pal.dividerLine(this));
+        LinearLayout outer = pal.screen(this, "Set up (" + (step + 1) + "/" + STEPS + ")");
+        card = pal.newCard(this);
 
         String title, desc;
         switch (step) {
@@ -85,7 +71,7 @@ public final class SetupActivity extends Activity {
 
         LinearLayout intro = new LinearLayout(this);
         intro.setOrientation(LinearLayout.VERTICAL);
-        intro.setPadding((int) dp(22), (int) dp(16), (int) dp(22), (int) dp(16));
+        intro.setPadding((int) dp(4), (int) dp(6), (int) dp(4), (int) dp(14));
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextSize(22);
@@ -98,7 +84,8 @@ public final class SetupActivity extends Activity {
         d.setTextColor(pal.sub);
         d.setPadding(0, (int) dp(6), 0, 0);
         intro.addView(d);
-        card.addView(intro);
+        outer.addView(intro);
+        outer.addView(card);
 
         switch (step) {
             case 0:
@@ -121,7 +108,7 @@ public final class SetupActivity extends Activity {
                 row("Speed units", "kmh".equals(Prefs.str(this, Prefs.UNITS, "kmh")) ? "km/h" : "mph", () ->
                         Prefs.setStr(this, Prefs.UNITS, "kmh".equals(Prefs.str(this, Prefs.UNITS, "kmh")) ? "mph" : "kmh"));
                 row("Speed limit warning", Prefs.integer(this, Prefs.SPEED_LIMIT, 0) == 0
-                        ? "Off" : Prefs.integer(this, Prefs.SPEED_LIMIT, 0) + " km/h", () -> {
+                        ? "None" : Prefs.integer(this, Prefs.SPEED_LIMIT, 0) + " km/h", () -> {
                     int[] limits = {0, 30, 40, 50, 60, 80, 100, 120, 140};
                     int cur = Prefs.integer(this, Prefs.SPEED_LIMIT, 0), next = limits[0];
                     for (int i = 0; i < limits.length; i++) if (limits[i] == cur) next = limits[(i + 1) % limits.length];
@@ -133,7 +120,7 @@ public final class SetupActivity extends Activity {
                     try { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); }
                     catch (Exception ignored) { Toast.makeText(this, "Grant via ADB: see README", Toast.LENGTH_LONG).show(); }
                 });
-                row("Mute audio", Prefs.bool(this, Prefs.MUTE, false) ? "Muted" : "On", () ->
+                row("Mute audio", Prefs.bool(this, Prefs.MUTE, false) ? "On" : "Off", () ->
                         Prefs.setBool(this, Prefs.MUTE, !Prefs.bool(this, Prefs.MUTE, false)));
                 break;
             case 3:
@@ -170,17 +157,14 @@ public final class SetupActivity extends Activity {
         }
 
         // Bottom nav row
-        card.addView(pal.dividerLine(this));
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, (int) dp(58)));
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) dp(70)));
 
         TextView prev = navBtn(step == 0 ? "Skip" : "Back", pal.sub, v -> {
             if (step == 0) finish(); else { step--; render(); }
         });
-        View sep = new View(this);
-        sep.setBackgroundColor(pal.divider);
         TextView next = navBtn(step == STEPS - 1 ? "Finish" : "Next", pal.accent, v -> {
             if (step == STEPS - 1) {
                 Prefs.setBool(this, Prefs.SETUP_DONE, true);
@@ -188,21 +172,15 @@ public final class SetupActivity extends Activity {
                 finish();
             } else { step++; render(); }
         });
-        nav.addView(prev, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        nav.addView(sep, new LinearLayout.LayoutParams(Math.max(1, (int) dp(1)), ViewGroup.LayoutParams.MATCH_PARENT));
-        nav.addView(next, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        card.addView(nav);
-
-        outer.addView(card);
-        sv.addView(outer);
-        setContentView(sv);
-
-        if (Prefs.bool(this, Prefs.IMMERSIVE, true)) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        pal.pill(this, prev, false);
+        pal.pill(this, next, true);
+        nav.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        for (TextView b : new TextView[]{prev, next}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) dp(130), (int) dp(42));
+            lp.leftMargin = (int) dp(10);
+            nav.addView(b, lp);
         }
+        outer.addView(nav);
     }
 
     private TextView navBtn(String label, int color, View.OnClickListener click) {
@@ -217,27 +195,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void row(String label, String value, Runnable tap) {
-        card.addView(pal.dividerLine(this));
-        LinearLayout line = new LinearLayout(this);
-        line.setOrientation(LinearLayout.HORIZONTAL);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setPadding((int) dp(22), (int) dp(16), (int) dp(22), (int) dp(16));
-        line.setOnClickListener(v -> { tap.run(); render(); });
-
-        TextView k = new TextView(this);
-        k.setText(label);
-        k.setTextSize(17);
-        k.setTextColor(pal.fg);
-        k.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        line.addView(k, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView val = new TextView(this);
-        val.setText(value);
-        val.setTextSize(15);
-        val.setTextColor(pal.accent);
-        val.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        line.addView(val);
-        card.addView(line);
+        pal.addRow(card, pal.row(this, label, null, value, v -> { tap.run(); render(); }));
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
@@ -252,14 +210,14 @@ public final class SetupActivity extends Activity {
         final EditText et = new EditText(this);
         et.setHint("Address, or geo:lat,lon?q=...");
         et.setText(Prefs.str(this, key, ""));
-        new AlertDialog.Builder(this).setTitle(title).setView(et)
+        new TeslaDialog(this).setTitle(title).setView(et)
                 .setPositiveButton("Save", (d, w) -> { Prefs.setStr(this, key, et.getText().toString().trim()); render(); })
                 .setNegativeButton("Cancel", null).show();
     }
 
     private void chooseAuto() {
         final String[] items = {"Auto-detect", "Open Headunit (Android Auto)", "Off", "Choose installed app..."};
-        new AlertDialog.Builder(this).setTitle("Android Auto")
+        new TeslaDialog(this).setTitle("Android Auto")
                 .setItems(items, (d, which) -> {
                     if (which == 0) Prefs.setStr(this, Prefs.AUTO_APP, "");
                     else if (which == 1) Prefs.setStr(this, Prefs.AUTO_APP, "openheadunit");
@@ -273,7 +231,7 @@ public final class SetupActivity extends Activity {
     private void chooseVoice() {
         final String[] items = {Welcome.OFF_TEXT, Welcome.CHIME_TEXT, Welcome.TTS_TEXT, Welcome.CUSTOM_TEXT};
         final int[] modes = {Welcome.OFF, Welcome.CHIME, Welcome.TTS, Welcome.CUSTOM};
-        new AlertDialog.Builder(this).setTitle("Welcome sound")
+        new TeslaDialog(this).setTitle("Welcome sound")
                 .setItems(items, (d, which) -> {
                     Prefs.setInt(this, Prefs.VOICE, modes[which]);
                     render();

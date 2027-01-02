@@ -41,38 +41,21 @@ public final class EngineActivity extends Activity {
 
     private void buildUi() {
         pal = ThemePalette.of(this);
-        ScrollView sv = new ScrollView(this);
-        sv.setFillViewport(true);
-        sv.setBackgroundColor(pal.bg);
-
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) dp(12);
-        outer.setPadding(pad, pad, pad, pad);
-
-        card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pal.cardBg(this, 14));
-        card.setClipToOutline(true);
-
-        // Header: "Engine data | ×"
-        card.addView(pal.header(this, "Engine data", v -> finish()));
-        card.addView(pal.dividerLine(this));
+        LinearLayout outer = pal.screen(this, "Engine data");
 
         // Status subtitle row
         statusTv = new TextView(this);
         statusTv.setTextSize(15);
         statusTv.setTextColor(pal.sub);
-        statusTv.setPadding((int) dp(22), (int) dp(14), (int) dp(22), (int) dp(10));
-        card.addView(statusTv);
+        statusTv.setPadding((int) dp(4), 0, 0, (int) dp(8));
+        outer.addView(statusTv);
 
         warnTv = new TextView(this);
         warnTv.setTextSize(13);
         warnTv.setTextColor(pal.warn);
-        warnTv.setPadding((int) dp(22), 0, (int) dp(22), (int) dp(10));
+        warnTv.setPadding((int) dp(4), 0, 0, (int) dp(8));
         warnTv.setVisibility(View.GONE);
-        card.addView(warnTv);
-        card.addView(pal.dividerLine(this));
+        outer.addView(warnTv);
 
         // 3x2 live metrics grid
         String[] labels = {"Engine temperature", "Battery", "Engine speed", "Engine load", "Fuel use", "Speed"};
@@ -81,16 +64,11 @@ public final class EngineActivity extends Activity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             for (int col = 0; col < 3; col++) {
                 int idx = r * 3 + col;
-                if (col > 0) {
-                    View vsep = new View(this);
-                    vsep.setBackgroundColor(pal.divider);
-                    row.addView(vsep, new LinearLayout.LayoutParams(
-                            Math.max(1, (int) dp(1)), ViewGroup.LayoutParams.MATCH_PARENT));
-                }
                 LinearLayout cell = new LinearLayout(this);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER);
-                cell.setPadding((int) dp(10), (int) dp(20), (int) dp(10), (int) dp(20));
+                cell.setPadding((int) dp(10), (int) dp(18), (int) dp(10), (int) dp(18));
+                cell.setBackground(pal.cardBg(this, 16));
 
                 TextView val = new TextView(this);
                 val.setText("--");
@@ -109,13 +87,17 @@ public final class EngineActivity extends Activity {
                 lbl.setPadding(0, (int) dp(4), 0, 0);
                 cell.addView(lbl);
 
-                row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                int m = (int) dp(5);
+                clp.setMargins(col == 0 ? 0 : m, 0, col == 2 ? 0 : m, 2 * m);
+                row.addView(cell, clp);
             }
-            card.addView(row);
-            card.addView(pal.dividerLine(this));
+            outer.addView(row);
         }
 
         // Fault codes row + dynamic list
+        card = pal.newCard(this);
+        outer.addView(card);
         faultsWrap = new LinearLayout(this);
         faultsWrap.setOrientation(LinearLayout.VERTICAL);
         card.addView(faultsWrap);
@@ -132,46 +114,12 @@ public final class EngineActivity extends Activity {
         sizeValTv = (TextView) sizeRow.getChildAt(1);
         card.addView(sizeRow);
 
-        outer.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        sv.addView(outer);
-        setContentView(sv);
-
         applyWindowMode();
         refreshLive();
     }
 
     private LinearLayout actionRow(String title, String subtitle, String action, View.OnClickListener click) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding((int) dp(22), (int) dp(16), (int) dp(22), (int) dp(16));
-        row.setOnClickListener(click);
-
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextSize(18);
-        t.setTextColor(pal.fg);
-        t.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        left.addView(t);
-
-        TextView s = new TextView(this);
-        s.setText(subtitle);
-        s.setTextSize(13);
-        s.setTextColor(pal.sub);
-        s.setPadding(0, (int) dp(2), 0, 0);
-        left.addView(s);
-        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView act = new TextView(this);
-        act.setText(action);
-        act.setTextSize(16);
-        act.setTextColor(pal.accent);
-        act.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        row.addView(act);
-        return row;
+        return pal.row(this, title, subtitle, action, click);
     }
 
     private void refreshLive() {
@@ -206,7 +154,7 @@ public final class EngineActivity extends Activity {
             faultsWrap.addView(actionRow(code, info == null ? "Unknown code" : info.name, "Info", v -> {
                 Faults.Info f = Faults.explain(code);
                 if (f == null) return;
-                new AlertDialog.Builder(EngineActivity.this).setTitle(code + ": " + f.name)
+                new TeslaDialog(EngineActivity.this).setTitle(code + ": " + f.name)
                         .setMessage("Likely cause: " + f.cause + "\n\n" + f.advice)
                         .setPositiveButton("Close", null).show();
             }));
@@ -223,7 +171,7 @@ public final class EngineActivity extends Activity {
             String[] parts = d.split("\\|");
             items.add("Bluetooth: " + parts[0]); values.add("bt:" + parts[1]);
         }
-        new AlertDialog.Builder(this).setTitle("Choose OBD-II plug")
+        new TeslaDialog(this).setTitle("Choose OBD-II plug")
                 .setItems(items.toArray(new String[0]), (d, which) -> {
                     String v = values.get(which);
                     Prefs.setStr(this, Prefs.OBD_PLUG, v);
@@ -235,7 +183,7 @@ public final class EngineActivity extends Activity {
 
     private void chooseEngineSize() {
         final String[] choices = {"Off", "1.0 litres", "1.2 litres", "1.4 litres", "1.6 litres", "1.8 litres", "2.0 litres", "2.4 litres", "3.0 litres"};
-        new AlertDialog.Builder(this).setTitle("Engine size")
+        new TeslaDialog(this).setTitle("Engine size")
                 .setItems(choices, (d, which) -> {
                     float cc = which == 0 ? 0 : Float.parseFloat(choices[which].replace(" litres", ""));
                     Prefs.setFlt(this, Prefs.OBD_CC, cc);

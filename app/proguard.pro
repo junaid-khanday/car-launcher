@@ -12,6 +12,7 @@
 -keep public class com.carlauncher.EngineActivity
 -keep public class com.carlauncher.OdoEditorActivity
 -keep public class com.carlauncher.SetupActivity
+-keep public class com.carlauncher.CarLookActivity
 -keep public class com.carlauncher.DiagnosticsActivity
 -keep public class com.carlauncher.DriveService
 -keep public class com.carlauncher.FloatingBackService

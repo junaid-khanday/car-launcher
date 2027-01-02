@@ -100,7 +100,7 @@ final class AppUpdater {
             return;
         }
         final Handler ui = new Handler(Looper.getMainLooper());
-        final AlertDialog prog = new AlertDialog.Builder(act)
+        final AlertDialog prog = new TeslaDialog(act)
                 .setTitle("Software update")
                 .setMessage("Checking for updates...")
                 .setCancelable(true)
@@ -128,7 +128,7 @@ final class AppUpdater {
                     String msg = newer
                             ? "New version v" + remoteName + " (build " + remoteCode + ") is available.\nInstalled: v" + localName + " (build " + localCode + ")"
                             : "You are on the latest version v" + localName + " (build " + localCode + ").";
-                    new AlertDialog.Builder(act)
+                    new TeslaDialog(act)
                             .setTitle(title)
                             .setMessage(msg)
                             .setPositiveButton(newer ? "Update now" : "Reinstall", (d, w) -> downloadAndInstall(act, ref))
@@ -181,7 +181,7 @@ final class AppUpdater {
 
     private static void showSetupPrompt(final Activity act, String msg) {
         if (act.isFinishing()) return;
-        new AlertDialog.Builder(act)
+        new TeslaDialog(act)
                 .setTitle("Software update")
                 .setMessage(msg + "\n\nIf your GitHub repo is private, tap 'Update source' to set a GitHub Token or your PC's Wi-Fi URL (run tools\\serve-update.ps1).")
                 .setPositiveButton("Update source", (d, w) -> showSourceDialog(act))
@@ -207,7 +207,7 @@ final class AppUpdater {
         tokEt.setText(Prefs.str(act, Prefs.UPDATE_TOKEN, ""));
         box.addView(tokEt);
 
-        new AlertDialog.Builder(act)
+        new TeslaDialog(act)
                 .setTitle("Update source")
                 .setView(box)
                 .setPositiveButton("Save & Check", (d, w) -> {
@@ -229,7 +229,7 @@ final class AppUpdater {
             return;
         }
         final Handler ui = new Handler(Looper.getMainLooper());
-        final AlertDialog prog = new AlertDialog.Builder(act)
+        final AlertDialog prog = new TeslaDialog(act)
                 .setTitle("Downloading update")
                 .setMessage("Connecting...")
                 .setCancelable(false)

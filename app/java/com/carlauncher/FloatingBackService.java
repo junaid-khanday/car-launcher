@@ -168,15 +168,13 @@ public final class FloatingBackService extends Service {
         final int w = (int) (104 * d), h = (int) (46 * d);
 
         TextView v = new TextView(this);
-        v.setText("<  BACK");
-        v.setTextColor(0xFF0A84FF);
-        v.setTextSize(16);
+        ThemePalette pal = ThemePalette.of(this);
+        v.setText("‹  Back");
+        v.setTextColor(pal.fg);
+        v.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+        v.setTextSize(15);
         v.setGravity(Gravity.CENTER);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xE6101720);
-        bg.setStroke(1, 0x66FFFFFF);
-        bg.setCornerRadius(12 * d);
-        v.setBackground(bg);
+        v.setBackground(pal.floatingBg(this, pal.divider));
 
         params = new WindowManager.LayoutParams(w, h,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,

@@ -65,6 +65,21 @@ public final class MainActivity extends android.app.Activity implements HomeView
             if (view != null) view.invalidate();
         }
     };
+    /** Route progress and spoken directions. Keeps going behind other apps while a route is running. */
+    private final Runnable routeTick = new Runnable() {
+        @Override public void run() {
+            if (trip != null && trip.hasCoords() && RouteClient.active()) {
+                RouteClient.update(MainActivity.this, trip.latitude(), trip.longitude(), trip.speedKmh(), trip.bearingDeg(),
+                        err -> { if (view != null) view.invalidate(); });
+            }
+            java.util.List<String> cues = RouteClient.takeCues(MainActivity.this, trip == null ? 0f : trip.speedKmh());
+            if (Prefs.bool(MainActivity.this, Prefs.NAV_VOICE, true)) {
+                for (String clip : cues) VoiceClips.enqueue(MainActivity.this, clip);
+            }
+            if (RouteClient.takeArrived()) Toast.makeText(MainActivity.this, "You have arrived", Toast.LENGTH_LONG).show();
+            uiHandler.postDelayed(this, RouteClient.active() ? 400 : 1500);
+        }
+    };
     private final Runnable driveAlertTick = new Runnable() {
         @Override public void run() {
             checkDriveAlerts();
@@ -174,6 +189,8 @@ public final class MainActivity extends android.app.Activity implements HomeView
         if (media != null) media.refresh();
         uiHandler.removeCallbacks(driveAlertTick);
         uiHandler.postDelayed(driveAlertTick, 1200);
+        uiHandler.removeCallbacks(routeTick);
+        uiHandler.post(routeTick);
         maybePromptDefaultHome();
         if (!updateBannerDismissed) {
             AppUpdater.checkSilently(this, (ver, ref) -> showUpdateBanner(ver));
@@ -239,6 +256,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         uiHandler.removeCallbacks(videoBoundsSync);
         uiHandler.removeCallbacks(driveAlertTick);
         closeInCardVideo();
+        uiHandler.removeCallbacks(routeTick);
         if (navVoice != null) { navVoice.release(); navVoice = null; }
         view.onDestroy();
         media.close();
@@ -602,7 +620,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         final android.widget.EditText et = new android.widget.EditText(this);
         et.setHint("https://...");
         et.setText("https://");
-        new android.app.AlertDialog.Builder(this)
+        new TeslaDialog(this)
                 .setTitle("Open web video / audio URL")
                 .setView(et)
                 .setPositiveButton("Open", (d, w) -> {
@@ -861,7 +879,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(13);
-        tv.setTextColor(0xFF0A84FF);
+        tv.setTextColor(0xFF5B86F5);
         tv.setGravity(Gravity.CENTER);
         tv.setOnClickListener(click);
         return tv;
@@ -871,11 +889,11 @@ public final class MainActivity extends android.app.Activity implements HomeView
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(15);
-        tv.setTextColor(0xFF0A84FF);
+        tv.setTextColor(0xFF5B86F5);
         tv.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xE61C1C1E);
-        bg.setStroke(Math.max(1, (int) dp(1)), 0x550A84FF);
+        bg.setColor(0xE61B1D22);
+        bg.setStroke(Math.max(1, (int) dp(1)), 0xFF2B2D34);
         bg.setCornerRadius(dp(15));
         tv.setBackground(bg);
         tv.setOnClickListener(click);
@@ -1031,10 +1049,10 @@ public final class MainActivity extends android.app.Activity implements HomeView
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(14);
-        tv.setTextColor(0xFF0A84FF);
+        tv.setTextColor(0xFF5B86F5);
         tv.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF2C2C2E);
+        bg.setColor(0xFF2B2E36);
         bg.setCornerRadius(dp(6));
         tv.setBackground(bg);
         tv.setOnClickListener(click);
@@ -1257,7 +1275,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
     }
     @Override public boolean isInCardMapOpen() { return false; }
-    @Override public boolean isRouteActive() { return false; }
+    @Override public boolean isRouteActive() { return RouteClient.active(); }
     @Override public float bearingDeg() { return trip == null ? -1f : trip.bearingDeg(); }
 
     @Override public void onOverlayVisibilityChanged() {
@@ -1379,7 +1397,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         if (defaultHomePrompted || Prefs.bool(this, Prefs.HOME_PROMPT_SKIP, false)) return;
         defaultHomePrompted = true;
-        new android.app.AlertDialog.Builder(this)
+        new TeslaDialog(this)
                 .setTitle("Set as default launcher?")
                 .setMessage("Keep CarLauncher as your default Home screen so it stays active whenever you start or stop the car.")
                 .setPositiveButton("Set default", (d, w) -> {
@@ -1411,7 +1429,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         }
         if (overlayPrompted || Prefs.bool(this, "overlay_prompt_skip", false)) return;
         overlayPrompted = true;
-        new android.app.AlertDialog.Builder(this)
+        new TeslaDialog(this)
                 .setTitle("Keep CarLauncher on car restart")
                 .setMessage("Allow \"Display over other apps\" so CarLauncher automatically replaces the stock T5 home screen whenever you turn the car off and back on.")
                 .setPositiveButton("Allow", (d, w) -> {
@@ -1466,23 +1484,20 @@ public final class MainActivity extends android.app.Activity implements HomeView
         pill.setOrientation(android.widget.LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setPadding((int) dp(14), (int) dp(8), (int) dp(10), (int) dp(8));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xEE1C1C1E);
-        bg.setCornerRadius(dp(20));
-        bg.setStroke((int) dp(1), 0xFF0A84FF);
-        pill.setBackground(bg);
+        ThemePalette pal = ThemePalette.of(this);
+        pill.setBackground(pal.floatingBg(this, pal.accent));
 
         TextView msg = new TextView(this);
         msg.setText("Update v" + versionName + " available  \u00B7  Tap to install");
-        msg.setTextSize(13);
-        msg.setTextColor(0xFFFFFFFF);
+        msg.setTextSize(14);
+        msg.setTextColor(pal.fg);
         msg.setOnClickListener(v -> AppUpdater.checkAndPrompt(MainActivity.this));
         pill.addView(msg);
 
         TextView close = new TextView(this);
         close.setText("\u00D7");
         close.setTextSize(16);
-        close.setTextColor(0xFFAEAEB2);
+        close.setTextColor(pal.sub);
         close.setPadding((int) dp(12), 0, (int) dp(4), 0);
         close.setOnClickListener(v -> {
             updateBannerDismissed = true;
@@ -1510,7 +1525,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         String dev = btMonitor != null ? btMonitor.connectedDeviceName() : "";
         if (dev == null || dev.isEmpty()) return false;
         String[] opts = {"Call / Dial number", "Play / Pause BT Music", "Bluetooth Settings / App"};
-        new android.app.AlertDialog.Builder(this)
+        new TeslaDialog(this)
                 .setTitle("Bluetooth: " + dev)
                 .setItems(opts, (d, which) -> {
                     if (which == 0) promptBtDial();
@@ -1528,7 +1543,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         final android.widget.EditText input = new android.widget.EditText(this);
         input.setHint("Phone number");
         input.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
-        new android.app.AlertDialog.Builder(this)
+        new TeslaDialog(this)
                 .setTitle("Bluetooth Call")
                 .setView(input)
                 .setPositiveButton("Call", (d, w) -> {
@@ -1553,16 +1568,13 @@ public final class MainActivity extends android.app.Activity implements HomeView
         pill.setOrientation(android.widget.LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setPadding((int) dp(14), (int) dp(8), (int) dp(10), (int) dp(8));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xF01C1C1E);
-        bg.setCornerRadius(dp(22));
-        bg.setStroke((int) dp(1), state == BtCallMonitor.CALL_RINGING ? 0xFF34C759 : 0xFF0A84FF);
-        pill.setBackground(bg);
+        ThemePalette pal = ThemePalette.of(this);
+        pill.setBackground(pal.floatingBg(this, state == BtCallMonitor.CALL_RINGING ? 0xFF34C759 : pal.accent));
 
         TextView label = new TextView(this);
         label.setText((state == BtCallMonitor.CALL_RINGING ? "Incoming: " : "Call: ") + caller);
         label.setTextSize(14);
-        label.setTextColor(0xFFFFFFFF);
+        label.setTextColor(pal.fg);
         label.setPadding(0, 0, (int) dp(12), 0);
         pill.addView(label);
 
@@ -1586,7 +1598,7 @@ public final class MainActivity extends android.app.Activity implements HomeView
         end.setTextColor(0xFFFFFFFF);
         end.setPadding((int) dp(12), (int) dp(6), (int) dp(12), (int) dp(6));
         GradientDrawable ebg = new GradientDrawable();
-        ebg.setColor(0xFFFF3B30);
+        ebg.setColor(0xFFE82127);
         ebg.setCornerRadius(dp(14));
         end.setBackground(ebg);
         android.widget.LinearLayout.LayoutParams elp = new android.widget.LinearLayout.LayoutParams(

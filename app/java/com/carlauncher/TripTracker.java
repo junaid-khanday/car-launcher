@@ -331,8 +331,9 @@ final class TripTracker implements LocationListener {
         } else {
             speedMps = 0;
         }
-        if (loc.hasBearing()) bearingDeg = loc.getBearing();
-        else if (last != null && last.distanceTo(loc) > 2f) bearingDeg = last.bearingTo(loc);
+        // Some GPS chips report exactly 0 when they do not know the direction: work it out from the movement instead
+        if (loc.hasBearing() && loc.getBearing() != 0f) bearingDeg = loc.getBearing();
+        else if (last != null && last.distanceTo(loc) > 2f) bearingDeg = (last.bearingTo(loc) + 360f) % 360f; // bearingTo is -180..180; below 0 means unknown here
         last = loc;
         // Smooth displayed speed so the needle/number feels like a real cluster (no jumpy GPS noise).
         if (lastSmoothMs <= 0) {

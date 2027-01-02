@@ -319,7 +319,18 @@ final class WeatherClient {
             String roadName = "";
             try {
                 String q = "[out:json][timeout:4];way(around:45," + lat + "," + lon + ")[\"highway\"];out tags 6;";
-                String json = get("https://overpass-api.de/api/interpreter?data=" + java.net.URLEncoder.encode(q, "UTF-8"));
+                String json = null;
+                try {
+                    json = get("https://maps.mail.ru/osm/tools/overpass/api/interpreter?data=" + java.net.URLEncoder.encode(q, "UTF-8"));
+                } catch (Throwable ignored) {}
+                if (json == null || !json.contains("\"elements\"")) {
+                    try {
+                        json = get("https://overpass.kumi.systems/api/interpreter?data=" + java.net.URLEncoder.encode(q, "UTF-8"));
+                    } catch (Throwable ignored) {}
+                }
+                if (json == null || !json.contains("\"elements\"")) {
+                    json = get("https://overpass-api.de/api/interpreter?data=" + java.net.URLEncoder.encode(q, "UTF-8"));
+                }
                 JSONObject root = new JSONObject(json);
                 org.json.JSONArray els = root.optJSONArray("elements");
                 if (els != null && els.length() > 0) {
